@@ -26,6 +26,7 @@ pub mod library;
 pub mod node;
 pub mod note;
 pub mod project;
+pub mod record;
 pub mod records;
 pub mod relation;
 pub mod render;

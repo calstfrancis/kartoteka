@@ -2,7 +2,7 @@
 //! and writes plain files under a library root (see `docs/DATA-MODEL.md`). Derived state
 //! (`library.yml` aside, which is regenerated here) is not this module's concern.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -230,6 +230,38 @@ impl Library {
     /// which `fsck` reports) must not turn a completed edit into a reported failure.
     pub fn refresh_library_yml(&self) {
         let _ = self.regenerate_library_yml();
+    }
+
+    /// Replace `key`'s note `record:` map (see [`crate::record`]) with `record`, dropping
+    /// empty values. Writes nothing when it's unchanged, and creates no note just to record
+    /// nothing.
+    pub fn set_record(&self, key: &str, record: &BTreeMap<String, String>) -> Result<()> {
+        let record: BTreeMap<String, String> = record
+            .iter()
+            .map(|(k, v)| (k.clone(), v.trim().to_string()))
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+        let existing = self.load_note(key)?;
+        if existing.is_none() && record.is_empty() {
+            return Ok(());
+        }
+        let mut note = existing.unwrap_or_default();
+        if note.frontmatter.record == record {
+            return Ok(());
+        }
+        note.frontmatter.record = record;
+        self.write_note(key, &note)?;
+        Ok(())
+    }
+
+    /// Set (or, with an empty `value`, remove) one `record:` value on `key`'s note.
+    pub fn set_record_value(&self, key: &str, field: &str, value: &str) -> Result<()> {
+        let mut record = self
+            .load_note(key)?
+            .map(|n| n.frontmatter.record)
+            .unwrap_or_default();
+        record.insert(field.to_string(), value.to_string());
+        self.set_record(key, &record)
     }
 
     /// Write a note to `notes/<key>.md`.
@@ -1612,6 +1644,18 @@ impl Library {
                 (&mut fields.publisher, of.publisher),
                 (&mut fields.location, of.location),
                 (&mut fields.year, of.year),
+                (&mut fields.short_title, of.short_title),
+                (&mut fields.edition, of.edition),
+                (&mut fields.volume_total, of.volume_total),
+                (&mut fields.page_total, of.page_total),
+                (&mut fields.language, of.language),
+                (&mut fields.abstract_text, of.abstract_text),
+                (&mut fields.issn, of.issn),
+                (&mut fields.pmid, of.pmid),
+                (&mut fields.pmcid, of.pmcid),
+                (&mut fields.arxiv, of.arxiv),
+                (&mut fields.version, of.version),
+                (&mut fields.call_number, of.call_number),
             ] {
                 if mine.trim().is_empty() && !theirs.trim().is_empty() {
                     *mine = theirs;
@@ -1730,6 +1774,90 @@ impl Library {
 
         self.regenerate_library_yml()?;
         Ok(())
+    }
+
+    /// Change an entry's citation key from `old` to `new`: the entry file (and the key inside
+    /// it), its note, child notes, annotation and AI sidecars, its place in every collection,
+    /// and every relation, `related:` list and book-part link that names it. Regenerates
+    /// `library.yml`; the search index is derived, so the caller reindexes.
+    ///
+    /// Typst documents that cite `@old` are not edited — they're the writer's own files; see
+    /// [`Library::documents_citing`] to find them. Refuses a `new` that is not a valid key
+    /// ([`crate::key::key_problem`]) or that another entry already has. Everything is read
+    /// before the first write, and the old entry file is removed last, so a failure part-way
+    /// leaves the entry under both keys rather than under neither.
+    pub fn rename_key(&self, old: &str, new: &str) -> Result<()> {
+        if old == new {
+            return Ok(());
+        }
+        if let Some(problem) = crate::key::key_problem(new) {
+            return Err(BibError::BadKey {
+                message: problem.to_string(),
+            });
+        }
+        let existing = self.existing_keys()?;
+        if existing.contains(new) {
+            return Err(BibError::BadKey {
+                message: format!("Another entry already has the key “{new}”."),
+            });
+        }
+        let parsed = self.load_entry(old)?;
+        let annots = self.load_annotations(old)?;
+        let text = entry::serialize_entry_as(&parsed.entry, new)?;
+        // Validate before writing, as `edit_fields` does.
+        entry::parse_single(&text, &self.entry_path(new))?;
+
+        let new_path = self.entry_path(new);
+        ensure_parent(&new_path)?;
+        crate::util::write_atomic(&new_path, text).map_err(|e| BibError::io(&new_path, e))?;
+
+        let move_path = |from: PathBuf, to: PathBuf| -> Result<()> {
+            if from.exists() {
+                ensure_parent(&to)?;
+                fs::rename(&from, &to).map_err(|e| BibError::io(&to, e))?;
+            }
+            Ok(())
+        };
+        move_path(self.note_path(old), self.note_path(new))?;
+        move_path(self.child_note_dir(old), self.child_note_dir(new))?;
+        move_path(self.ai_path(old), self.ai_path(new))?;
+        if let Some(mut sidecar) = annots {
+            sidecar.key = new.to_string();
+            self.write_annotations(&sidecar)?;
+            let old_annots = self.annot_path(old);
+            fs::remove_file(&old_annots).map_err(|e| BibError::io(&old_annots, e))?;
+        }
+
+        for slug in self.collection_slugs()? {
+            let mut coll = self.load_collection(&slug)?;
+            if coll.keys.iter().any(|k| k == old) {
+                for k in coll.keys.iter_mut() {
+                    if k == old {
+                        *k = new.to_string();
+                    }
+                }
+                self.save_collection(&slug, &coll)?;
+            }
+        }
+
+        let old_path = self.entry_path(old);
+        fs::remove_file(&old_path).map_err(|e| BibError::io(&old_path, e))?;
+        self.repoint_references(&[old.to_string()], new)?;
+        self.regenerate_library_yml()?;
+        Ok(())
+    }
+
+    /// The Typst documents of every project (`projects/*.yml`) that cite `key`, for warning
+    /// before a key changes. A document that can't be read is skipped.
+    pub fn documents_citing(&self, key: &str) -> Result<Vec<PathBuf>> {
+        let usage = self.scan_usage()?;
+        let mut found: Vec<PathBuf> = usage
+            .by_key
+            .get(key)
+            .map(|uses| uses.iter().map(|(_, path)| PathBuf::from(path)).collect())
+            .unwrap_or_default();
+        found.dedup();
+        Ok(found)
     }
 
     /// Re-point every record's references to any of `from` (a merged-away key) at `to`: typed
@@ -2475,6 +2603,9 @@ fn merge_frontmatter(into: &mut crate::note::NoteFrontmatter, other: crate::note
     }
     for (k, v) in other.custom_fields {
         into.custom_fields.entry(k).or_insert(v);
+    }
+    for (k, v) in other.record {
+        into.record.entry(k).or_insert(v);
     }
     into.read_status = into.read_status.or(other.read_status);
     into.rating = into.rating.or(other.rating);

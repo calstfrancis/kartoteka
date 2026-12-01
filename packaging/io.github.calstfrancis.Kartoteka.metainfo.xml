@@ -45,6 +45,16 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.27.0" date="2026-12-01">
+      <description>
+        <p>0.27.0 "Full Register" — every field Zotero and Mendeley keep (series, edition, short
+        titles, original publication, identifiers, archive, abstract and more) and seventeen new
+        kinds of work, from magazine articles and encyclopedia entries to films, legal cases and
+        datasets, all citing correctly in Chicago, APA, MLA and SBL. A creator can hold several
+        roles in one row, citation keys can be changed in place, and imports and lookups fill
+        the new fields.</p>
+      </description>
+    </release>
     <release version="0.26.1" date="2026-11-20">
       <description>
         <p>0.26.1 "Current Card" — editing, deleting or refreshing a source now updates the

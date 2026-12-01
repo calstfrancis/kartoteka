@@ -244,7 +244,8 @@ pub fn candidate_entry(candidate: &Candidate) -> Result<hayagriva::Entry> {
     use crate::{Creator, CreatorRole};
 
     let kind = match candidate.kind.as_str() {
-        "Article" | "Preprint" => Kind::Article,
+        "Article" => Kind::Article,
+        "Preprint" => Kind::Preprint,
         "Book" => Kind::Book,
         "Chapter" => Kind::Chapter,
         "Conference paper" => Kind::Conference,
@@ -988,7 +989,74 @@ pub fn isbn_json_to_yaml(json: &str, isbn: &str) -> Result<String> {
             lccn: identifier("lccn"),
         }),
     };
-    to_yaml_doc(entry)
+    let yaml = to_yaml_doc(entry)?;
+
+    // Series ("Library of Theology ; 12") and language (`/languages/eng`) go through the
+    // editor's own field writer, so they land where citation styles look.
+    let series = record
+        .get("series")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .map(split_series)
+        .unwrap_or_default();
+    let language = record
+        .get("languages")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|l| l.get("key"))
+        .and_then(|k| k.as_str())
+        .and_then(|k| k.rsplit('/').next())
+        .filter(|code| code.len() == 3 && code.chars().all(|c| c.is_ascii_lowercase()))
+        .unwrap_or("")
+        .to_string();
+    if series.0.is_empty() && language.is_empty() {
+        return Ok(yaml);
+    }
+    let Ok(parsed) = crate::entry::parse_single(&yaml, std::path::Path::new("<openlibrary>"))
+    else {
+        return Ok(yaml);
+    };
+    let current = crate::entry::read_fields(&parsed.entry);
+    let mut edited = current.clone();
+    (edited.series, edited.series_number) = series;
+    edited.language = language;
+    // A language code Hayagriva can't read would fail the whole entry; drop it instead.
+    for attempt in [
+        edited.clone(),
+        crate::entry::EntryFields {
+            language: String::new(),
+            ..edited
+        },
+    ] {
+        if let Ok(out) = crate::entry::apply_fields_to_yaml(&yaml, &current, &attempt) {
+            if crate::entry::parse_single(&out, std::path::Path::new("<openlibrary>")).is_ok() {
+                return Ok(out);
+            }
+        }
+    }
+    Ok(yaml)
+}
+
+/// A catalogue's series statement split into title and number: "Library of Theology ; 12",
+/// "Studies in Things, no. 7", "Penguin classics" → `("Penguin classics", "")`.
+pub fn split_series(statement: &str) -> (String, String) {
+    let s = statement.trim().trim_end_matches(['.', ';', ',']).trim();
+    for sep in [';', ','] {
+        if let Some((title, number)) = s.rsplit_once(sep) {
+            let number = number.trim();
+            let bare = number
+                .trim_start_matches(|c: char| c.is_alphabetic() || c == '.' || c == ' ')
+                .trim();
+            if !bare.is_empty()
+                && bare.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && bare.len() <= 8
+            {
+                return (title.trim().to_string(), bare.to_string());
+            }
+        }
+    }
+    (s.to_string(), String::new())
 }
 
 /// Best-effort parse of OpenLibrary's freeform `publish_date` (e.g. `"October 2007"`,
@@ -1131,6 +1199,42 @@ mod tests {
             "2103.12345"
         );
         assert_eq!(normalize_arxiv("math/0211159"), "math/0211159");
+    }
+
+    #[test]
+    fn openlibrary_series_and_language_are_kept() {
+        let json = r#"{"ISBN:1": {
+            "title": "The Book",
+            "authors": [{"name": "Jane Doe"}],
+            "publish_date": "1999",
+            "series": ["Library of Theology ; 12"],
+            "languages": [{"key": "/languages/eng"}]
+        }}"#;
+        let yaml = isbn_json_to_yaml(json, "1").unwrap();
+        let parsed = crate::entry::parse_single(&yaml, std::path::Path::new("x")).unwrap();
+        let f = crate::entry::read_fields(&parsed.entry);
+        assert_eq!(
+            (f.series.as_str(), f.series_number.as_str()),
+            ("Library of Theology", "12")
+        );
+        assert_eq!(f.language, "eng");
+    }
+
+    #[test]
+    fn series_statements_split_into_title_and_number() {
+        for (s, title, number) in [
+            ("Library of Theology ; 12", "Library of Theology", "12"),
+            ("Studies in Things, no. 7", "Studies in Things", "7"),
+            ("Penguin classics", "Penguin classics", ""),
+            ("Analecta Biblica ; v. 3.", "Analecta Biblica", "3"),
+            ("Faith, Hope and Love", "Faith, Hope and Love", ""),
+        ] {
+            assert_eq!(
+                split_series(s),
+                (title.to_string(), number.to_string()),
+                "{s}"
+            );
+        }
     }
 
     #[test]

@@ -147,9 +147,172 @@ const KNOWN_FIELDS: &[&str] = &[
     "eid",
     "crossref",
     "origdate",
+    "origtitle",
+    "origpublisher",
+    "origlocation",
+    "pmcid",
+    "entrysubtype",
     "eventdate",
     "venue",
 ];
+
+/// The BibLaTeX type of `extra`, lowercased (`jurisdiction`, `software`, …).
+fn bib_type(extra: &biblatex::Entry) -> String {
+    match &extra.entry_type {
+        biblatex::EntryType::Unknown(name) => name.to_lowercase(),
+        known => known.to_string(),
+    }
+}
+
+/// Put right what Hayagriva's BibTeX conversion leaves out or files where citation styles
+/// don't look (`docs/FIELDS-PLAN.md` phase 5), returning the corrected entry and, for a kind
+/// written like another, the `item-type` its note should record. `extra` is the same record
+/// read by `biblatex` directly, when that parse succeeded.
+///
+/// - A series' number: Hayagriva files it as the book's own `issue` and types the series
+///   parent `book`. It becomes the series' `volume` (CSL `collection-number`), in an
+///   `anthology`-typed series.
+/// - Fields Hayagriva drops: `shortjournal`, `pagetotal`, `pmid`, `pmcid`, `origdate`,
+///   `origtitle`, `origpublisher`, `origlocation`.
+/// - Better BibTeX's types for Zotero items Hayagriva reads as `misc` (`@jurisdiction`,
+///   `@legislation`, `@letter`, `@artwork`, `@movie`, `@audio`, …), `@software`, and an
+///   `@article`'s `entrysubtype` (magazine, newspaper), into Kartoteka's shapes for them.
+///
+/// Never fails: anything that can't be applied leaves the entry as Hayagriva made it.
+pub fn normalize_bibtex_entry(
+    entry: &hayagriva::Entry,
+    extra: Option<&biblatex::Entry>,
+) -> (hayagriva::Entry, Option<&'static str>) {
+    match try_normalize_bibtex(entry, extra) {
+        Ok(Some((fixed, hint))) => (fixed, hint),
+        _ => (entry.clone(), None),
+    }
+}
+
+fn try_normalize_bibtex(
+    entry: &hayagriva::Entry,
+    extra: Option<&biblatex::Entry>,
+) -> Result<Option<(hayagriva::Entry, Option<&'static str>)>> {
+    let yaml = entry::serialize_entry(entry)?;
+    let current = entry::read_fields(entry);
+    let mut edited = current.clone();
+    let mut hint = None;
+    let field = |name: &str| -> String {
+        extra
+            .and_then(|e| e.get(name))
+            .map(|chunks| chunks.format_verbatim().trim().to_string())
+            .unwrap_or_default()
+    };
+    let fill = |slot: &mut String, value: String| {
+        if slot.trim().is_empty() && !value.is_empty() {
+            *slot = value;
+        }
+    };
+
+    if let Some(extra) = extra {
+        let set_genre = |f: &mut entry::EntryFields, genre: &str| {
+            if f.genre.trim().is_empty() {
+                f.genre = genre.to_string();
+            }
+        };
+        match bib_type(extra).as_str() {
+            "software" => edited.entry_type = "repository".into(),
+            "dataset" => set_genre(&mut edited, "Data set"),
+            "jurisdiction" => {
+                edited.entry_type = "case".into();
+                if !edited.container.is_empty() {
+                    edited.parent_type = "book".into();
+                }
+            }
+            "legislation" | "legal" => edited.entry_type = "legislation".into(),
+            "letter" => {
+                edited.entry_type = "manuscript".into();
+                set_genre(&mut edited, "Letter");
+            }
+            "artwork" | "image" => edited.entry_type = "artwork".into(),
+            "movie" => {
+                edited.entry_type = "video".into();
+                set_genre(&mut edited, "Film");
+            }
+            "video" => edited.entry_type = "video".into(),
+            "audio" | "music" => edited.entry_type = "audio".into(),
+            "article" => match field("entrysubtype").to_lowercase().as_str() {
+                "magazine" => {
+                    edited.parent_type = "newspaper".into();
+                    hint = Some("magazine-article");
+                }
+                "newspaper" => edited.parent_type = "newspaper".into(),
+                _ => {}
+            },
+            _ => {}
+        }
+        if !edited.container.is_empty() {
+            fill(&mut edited.container_short, field("shortjournal"));
+        }
+        fill(&mut edited.page_total, field("pagetotal"));
+        fill(&mut edited.pmid, field("pmid"));
+        fill(&mut edited.pmcid, field("pmcid"));
+        fill(&mut edited.original_date, field("origdate"));
+        fill(&mut edited.original_title, field("origtitle"));
+        fill(&mut edited.original_publisher, field("origpublisher"));
+        fill(&mut edited.original_location, field("origlocation"));
+    }
+
+    // A book's (or a chapter's book's) series number, filed as the book's own issue.
+    let host_is_book = if entry::series_host_is_entry(&current.entry_type) {
+        matches!(
+            current.entry_type.as_str(),
+            "book" | "anthology" | "proceedings" | "reference"
+        )
+    } else {
+        matches!(
+            current.parent_type.as_str(),
+            "book" | "anthology" | "proceedings" | "reference"
+        )
+    };
+    let mut series_fixed = false;
+    if host_is_book
+        && !edited.series.is_empty()
+        && edited.series_number.is_empty()
+        && !edited.issue.is_empty()
+    {
+        edited.series_number = std::mem::take(&mut edited.issue);
+        series_fixed = true;
+    }
+
+    if edited == current {
+        return Ok(None);
+    }
+    // (Writing the series number also re-types a `book` series as an `anthology`.)
+    let fixed_yaml = entry::apply_fields_to_yaml(&yaml, &current, &edited)?;
+    let fixed = entry::parse_single(&fixed_yaml, Path::new("<bibtex import>"))?.entry;
+    if series_fixed && entry::read_fields(&fixed).series_number.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((fixed, hint)))
+}
+
+/// Parse BibTeX/BibLaTeX into entries with [`normalize_bibtex_entry`] applied, each with the
+/// `item-type` its note should record, if any.
+pub fn parse_bibtex_normalized(
+    source: &str,
+) -> Result<Vec<(hayagriva::Entry, Option<&'static str>)>> {
+    let library = hayagriva::io::from_biblatex_str(source).map_err(|errors| {
+        let joined = errors
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        BibError::Import {
+            message: format!("could not parse BibLaTeX: {joined}"),
+        }
+    })?;
+    let extras = Bibliography::parse(source).ok();
+    Ok(library
+        .iter()
+        .map(|e| normalize_bibtex_entry(e, extras.as_ref().and_then(|b| b.get(e.key()))))
+        .collect())
+}
 
 impl Library {
     /// Import a BetterBibTeX / BibLaTeX `.bib` source string. Writes entries (keys
@@ -184,8 +347,11 @@ impl Library {
 
         let today = util::today_iso();
 
-        for entry in library.iter() {
-            let key = entry.key().to_string();
+        for raw in library.iter() {
+            let key = raw.key().to_string();
+            let extra = extras.as_ref().and_then(|b| b.get(&key));
+            let (normalized, hint) = normalize_bibtex_entry(raw, extra);
+            let entry = &normalized;
 
             if let Some(reason) = unsafe_key_reason(&key) {
                 report.skipped_unsafe_keys.push((key, reason));
@@ -200,8 +366,11 @@ impl Library {
             report.imported.push(key.clone());
 
             // Extras: tags → note frontmatter, file → attachment records.
-            if let Some(extra) = extras.as_ref().and_then(|b| b.get(&key)) {
+            if let Some(extra) = extra {
                 self.apply_extras(&key, extra, opts, &today, &mut report)?;
+            }
+            if let Some(hint) = hint {
+                self.set_record_value(&key, crate::record::ITEM_TYPE, hint)?;
             }
         }
 
@@ -601,5 +770,114 @@ mod tests {
         assert!(unsafe_key_reason("bad/key").is_some());
         assert!(unsafe_key_reason("bad:key").is_some());
         assert!(unsafe_key_reason("").is_some());
+    }
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+    use crate::item_kind::{kind_of_hinted, ITEM_KINDS};
+
+    fn one(src: &str) -> (entry::EntryFields, Option<&'static str>, hayagriva::Entry) {
+        let mut all = parse_bibtex_normalized(src).unwrap();
+        let (e, hint) = all.remove(0);
+        (entry::read_fields(&e), hint, e)
+    }
+
+    fn label(f: &entry::EntryFields, hint: Option<&str>) -> &'static str {
+        ITEM_KINDS[kind_of_hinted(f, hint).unwrap()].label
+    }
+
+    fn chicago(e: &hayagriva::Entry) -> String {
+        let style = crate::render::resolve_style("chicago-author-date").unwrap();
+        crate::render::render_bibliography(&[e], &style, hayagriva::BufWriteFormat::Plain)
+            .unwrap()
+            .remove(0)
+            .text
+    }
+
+    #[test]
+    fn a_books_series_number_becomes_the_series_number() {
+        let (f, _, e) = one(
+            "@book{doe1999, title={The Book}, author={Doe, Jane}, year={1999}, \
+             publisher={Fortress}, series={Library of Theology}, number={12}}",
+        );
+        assert_eq!(f.series, "Library of Theology");
+        assert_eq!(f.series_number, "12");
+        assert_eq!(f.issue, "");
+        let text = entry::serialize_entry(&e).unwrap();
+        assert!(text.contains("type: anthology"), "{text}");
+        assert!(
+            chicago(&e).contains("Library of Theology 12"),
+            "{}",
+            chicago(&e)
+        );
+    }
+
+    #[test]
+    fn a_chapters_series_number_goes_to_its_books_series() {
+        let (f, _, e) = one(
+            "@incollection{doe2001, title={A Chapter}, author={Doe, Jane}, year={2001}, \
+             booktitle={The Big Book}, publisher={Fortress}, series={Studies in Things}, \
+             number={7}, pages={1--10}}",
+        );
+        assert_eq!(f.container, "The Big Book");
+        assert_eq!(f.series, "Studies in Things");
+        assert_eq!(f.series_number, "7");
+        assert!(
+            chicago(&e).contains("Studies in Things 7"),
+            "{}",
+            chicago(&e)
+        );
+    }
+
+    #[test]
+    fn a_journal_issue_is_left_alone() {
+        let (f, _, _) = one(
+            "@article{doe2002, title={An Article}, author={Doe, Jane}, year={2002}, \
+             journal={Journal of Things}, volume={3}, number={2}, series={New Series}}",
+        );
+        assert_eq!(f.issue, "2");
+    }
+
+    #[test]
+    fn fields_hayagriva_drops_are_kept() {
+        let (f, _, _) = one(
+            "@article{doe2003, title={An Article}, author={Doe, Jane}, year={2003}, \
+             journal={Journal of Theological Studies}, shortjournal={JTS}, pmid={123}, \
+             pagetotal={20}, origdate={1937}}",
+        );
+        assert_eq!(f.container_short, "JTS");
+        assert_eq!(f.pmid, "123");
+        assert_eq!(f.page_total, "20");
+        assert_eq!(f.original_date, "1937");
+    }
+
+    #[test]
+    fn better_bibtex_types_become_kartotekas_kinds() {
+        let (f, h, _) = one(
+            "@article{m, title={The Age of Example}, author={Doe, Jane}, date={2020-03-04}, \
+             journaltitle={Example Weekly}, entrysubtype={magazine}}",
+        );
+        assert_eq!(label(&f, h), "Magazine article");
+        let (f, h, _) = one(
+            "@article{n, title={Storm Hits}, author={Doe, Jane}, date={2020-03-04}, \
+             journaltitle={The Daily Example}, entrysubtype={newspaper}}",
+        );
+        assert_eq!(label(&f, h), "Newspaper article");
+        let (f, h, _) =
+            one("@software{s, title={Exampler}, author={Doe, Jane}, year={2023}, version={2.1}}");
+        assert_eq!((label(&f, h), f.version.as_str()), ("Software", "2.1"));
+        let (f, h, _) = one("@dataset{d, title={Survey}, author={Doe, Jane}, year={2023}}");
+        assert_eq!(label(&f, h), "Dataset");
+        let (f, h, _) = one("@letter{l, title={To Rick}, author={Doe, Jane}, year={1950}}");
+        assert_eq!(label(&f, h), "Letter");
+        let (f, h, _) = one("@movie{f, title={Example Story}, year={1999}}");
+        assert_eq!(label(&f, h), "Film");
+        let (f, h, _) = one("@jurisdiction{c, title={Doe v. Roe}, year={1973}}");
+        assert_eq!(label(&f, h), "Legal case");
+        let (f, h, _) =
+            one("@patent{p, title={Widget}, author={Doe, Jane}, year={2010}, number={US 1}}");
+        assert_eq!((label(&f, h), f.number.as_str()), ("Patent", "US 1"));
     }
 }

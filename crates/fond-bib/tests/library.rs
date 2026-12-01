@@ -1885,3 +1885,107 @@ fn media_entries_round_trip_and_cite() {
     );
     assert_eq!(f.genre, "");
 }
+
+#[test]
+fn rename_key_moves_everything_and_repoints_references() {
+    let (_dir, lib) = temp_library();
+    fs::write(lib.entry_path("cone1970black"), CONE).unwrap();
+    seed_entries(&lib, &["citer", "other"]);
+    fs::write(
+        lib.note_path("cone1970black"),
+        "---\nrating: 5\n---\nmy note\n",
+    )
+    .unwrap();
+    lib.add_relation("citer", Predicate::Cites, "cone1970black")
+        .unwrap();
+    let child = lib
+        .create_child_note("cone1970black", "a child note")
+        .unwrap();
+    fs::create_dir_all(lib.root().join("annots")).unwrap();
+    fs::write(
+        lib.annot_path("cone1970black"),
+        r#"{"schema":1,"key":"cone1970black","annotations":[]}"#,
+    )
+    .unwrap();
+    let slug = lib.create_collection("Liberation", None).unwrap();
+    lib.add_to_collection(&slug, "other").unwrap();
+    lib.add_to_collection(&slug, "cone1970black").unwrap();
+
+    lib.rename_key("cone1970black", "cone-bt").unwrap();
+
+    assert!(!lib.entry_path("cone1970black").exists());
+    let parsed = lib.load_entry("cone-bt").unwrap();
+    assert_eq!(parsed.key, "cone-bt");
+    let note = lib.load_note("cone-bt").unwrap().unwrap();
+    assert_eq!(note.frontmatter.rating, Some(5));
+    assert!(lib.child_note_ids("cone-bt").unwrap().contains(&child));
+    assert!(!lib.child_note_dir("cone1970black").exists());
+    assert_eq!(
+        lib.load_annotations("cone-bt").unwrap().unwrap().key,
+        "cone-bt"
+    );
+    assert!(!lib.annot_path("cone1970black").exists());
+    assert_eq!(
+        lib.load_collection(&slug).unwrap().keys,
+        vec!["other".to_string(), "cone-bt".to_string()],
+        "collection order kept"
+    );
+    assert!(edges(&lib, "citer")
+        .iter()
+        .any(|(p, t, _)| *p == Predicate::Cites && t == "cone-bt"));
+    assert!(edges(&lib, "citer")
+        .iter()
+        .all(|(_, t, _)| t != "cone1970black"));
+    let library_yml = fs::read_to_string(lib.library_yml_path()).unwrap();
+    assert!(library_yml.contains("cone-bt:") && !library_yml.contains("cone1970black:"));
+    assert!(lib.fsck().unwrap().is_clean(), "{:?}", lib.fsck().unwrap());
+}
+
+#[test]
+fn rename_key_refuses_a_taken_or_invalid_key() {
+    let (_dir, lib) = temp_library();
+    seed_entries(&lib, &["a2020x", "b2020y"]);
+    assert!(lib.rename_key("a2020x", "b2020y").is_err());
+    assert!(lib.rename_key("a2020x", "has space").is_err());
+    assert!(lib.rename_key("a2020x", "trailing.").is_err());
+    // Nothing moved.
+    assert!(lib.entry_path("a2020x").exists());
+    // Renaming to itself is a no-op.
+    lib.rename_key("a2020x", "a2020x").unwrap();
+}
+
+#[test]
+fn record_fields_live_in_the_note_and_survive_a_merge() {
+    let (_dir, lib) = temp_library();
+    seed_entries(&lib, &["a2020x", "b2020x"]);
+    // Recording nothing creates no note.
+    lib.set_record_value("a2020x", "rights", "  ").unwrap();
+    assert!(!lib.note_path("a2020x").exists());
+
+    lib.set_record_value("a2020x", "rights", "CC BY 4.0")
+        .unwrap();
+    lib.set_record_value("a2020x", fond_bib::record::ITEM_TYPE, "magazine-article")
+        .unwrap();
+    fs::write(
+        lib.note_path("b2020x"),
+        "---\nrecord:\n  scale: 1:50,000\n  rights: other\n---\nbody\n",
+    )
+    .unwrap();
+    let text = fs::read_to_string(lib.note_path("a2020x")).unwrap();
+    assert!(
+        text.contains("record:\n  item-type: magazine-article\n  rights: CC BY 4.0"),
+        "{text}"
+    );
+    // Nothing record-ish leaks into the entry.
+    assert!(!lib.read_entry_raw("a2020x").unwrap().contains("rights"));
+
+    lib.merge_group(&["a2020x".to_string(), "b2020x".to_string()], "a2020x")
+        .unwrap();
+    let record = lib.load_note("a2020x").unwrap().unwrap().frontmatter.record;
+    assert_eq!(record.get("rights").map(String::as_str), Some("CC BY 4.0"));
+    assert_eq!(record.get("scale").map(String::as_str), Some("1:50,000"));
+
+    lib.set_record_value("a2020x", "rights", "").unwrap();
+    let record = lib.load_note("a2020x").unwrap().unwrap().frontmatter.record;
+    assert!(!record.contains_key("rights"));
+}

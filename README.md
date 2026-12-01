@@ -42,6 +42,22 @@ files with one command. `library.yml` is regenerated on every write, so
   of their own, with Interviewer and Running time fields, so they cite correctly in Chicago,
   APA, MLA and SBL (e.g. "Hao, Karen. "Empire of AI." Interview by Nahlah Ayed. *Ideas*. CBC
   Radio, 2026. 54:00.").
+- The full Zotero/Mendeley field set: series and number in series, edition, short title and
+  journal abbreviation, number of volumes and pages, original publication, language,
+  ISSN/PMID/PMCID/arXiv, archive and call number, access date, Extra and abstract. All of them
+  are stored as plain Hayagriva, so they print in citations. The form shows what the kind of
+  work needs plus anything with a value; "All fields" shows the rest. Imports from Zotero,
+  Mendeley and BibTeX, and DOI and ISBN lookups, fill them in.
+- A creator can hold several roles in one row (say, Editor and Commentator), including Series
+  Editor.
+- Zotero's item types: magazine and newspaper articles, encyclopedia entries, preprints, letters,
+  presentations, forum posts, films, artwork, maps, software, datasets, patents, legal cases,
+  statutes and bills, alongside books, chapters, articles, theses, reports, web pages and
+  recordings. Each one cites correctly in Chicago, APA, MLA and SBL. Record-keeping fields no
+  style prints (Rights, Library catalog, Scale, …) are kept in the entry's note.
+- Change a citation key in place. The note, annotations, collections and relations follow, and
+  Kartoteka tells you which of your project's Typst documents still cite the old key
+  (`kartoteka rename-key` from the command line).
 - Attachments are automatically renamed to a human-readable "Author Year - Title.ext" from
   the entry's citation info, instead of keeping a download's original filename; a
   "Rename attachments to citations…" action (hamburger menu, or `kartoteka

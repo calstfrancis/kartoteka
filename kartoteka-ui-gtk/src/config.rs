@@ -61,6 +61,10 @@ pub struct Config {
     /// Whether the main menu's "More tools" section is expanded, restored on next launch.
     #[serde(default)]
     pub show_more_tools: bool,
+    /// Whether the citation form shows every field ("All fields") rather than just the ones
+    /// the kind of work usually needs plus any with a value. Restored on next launch.
+    #[serde(default)]
+    pub show_all_fields: bool,
     /// Recently opened library paths, most-recent-first, capped at `MAX_RECENT_LIBRARIES` —
     /// powers the hamburger menu's quick-switcher so reopening one doesn't need the folder
     /// picker every time (M4 Tier 4).

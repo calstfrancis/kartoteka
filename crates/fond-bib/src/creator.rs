@@ -35,6 +35,12 @@ pub enum CreatorRole {
     Organizer,
     Founder,
     Collaborator,
+    /// Editor of the series the work belongs to (Zotero/Mendeley "Series Editor", CSL
+    /// `collection-editor`). Unlike every other role this one is **not** stored on the entry
+    /// itself but as the `editor` of its series parent — see `crate::entry`'s series
+    /// handling. [`parse_creators`]/[`write_creators`] never see it; `entry::read_fields`/
+    /// `apply_fields_to_yaml` read and write it alongside the series title.
+    SeriesEditor,
 }
 
 impl CreatorRole {
@@ -44,6 +50,35 @@ impl CreatorRole {
     pub const ALL: &'static [CreatorRole] = &[
         CreatorRole::Author,
         CreatorRole::Editor,
+        CreatorRole::Translator,
+        CreatorRole::Foreword,
+        CreatorRole::Afterword,
+        CreatorRole::Introduction,
+        CreatorRole::Annotator,
+        CreatorRole::Commentator,
+        CreatorRole::Compiler,
+        CreatorRole::Illustrator,
+        CreatorRole::Narrator,
+        CreatorRole::Director,
+        CreatorRole::Cinematography,
+        CreatorRole::Composer,
+        CreatorRole::Producer,
+        CreatorRole::ExecutiveProducer,
+        CreatorRole::CastMember,
+        CreatorRole::Writer,
+        CreatorRole::Organizer,
+        CreatorRole::Founder,
+        CreatorRole::Collaborator,
+        CreatorRole::Holder,
+    ];
+
+    /// [`Self::ALL`] plus [`CreatorRole::SeriesEditor`] — for editors that also manage the
+    /// entry's series (the citation-fields form). A form that builds entry YAML by hand
+    /// without a series (the New-item template) offers [`Self::ALL`] only.
+    pub const WITH_SERIES: &'static [CreatorRole] = &[
+        CreatorRole::Author,
+        CreatorRole::Editor,
+        CreatorRole::SeriesEditor,
         CreatorRole::Translator,
         CreatorRole::Foreword,
         CreatorRole::Afterword,
@@ -91,6 +126,7 @@ impl CreatorRole {
             CreatorRole::Organizer => "Organizer",
             CreatorRole::Founder => "Founder",
             CreatorRole::Collaborator => "Collaborator",
+            CreatorRole::SeriesEditor => "Series Editor",
         }
     }
 
@@ -98,7 +134,7 @@ impl CreatorRole {
     /// (which live in their own top-level fields instead).
     fn person_role(self) -> Option<PersonRole> {
         Some(match self {
-            CreatorRole::Author | CreatorRole::Editor => return None,
+            CreatorRole::Author | CreatorRole::Editor | CreatorRole::SeriesEditor => return None,
             CreatorRole::Translator => PersonRole::Translator,
             CreatorRole::Foreword => PersonRole::Foreword,
             CreatorRole::Afterword => PersonRole::Afterword,
@@ -151,6 +187,9 @@ impl CreatorRole {
             CreatorRole::Organizer => "organizer",
             CreatorRole::Founder => "founder",
             CreatorRole::Collaborator => "collaborator",
+            // Not a YAML key on the entry — it's the series parent's `editor` (see the
+            // variant's doc). Hand-built YAML must not write it as a top-level field.
+            CreatorRole::SeriesEditor => "series-editor",
         }
     }
 
@@ -236,7 +275,7 @@ impl Creator {
         }
     }
 
-    fn from_person(role: CreatorRole, p: &Person) -> Self {
+    pub(crate) fn from_person(role: CreatorRole, p: &Person) -> Self {
         let given = p.given_name.clone().unwrap_or_default();
         Creator {
             role,
@@ -250,7 +289,7 @@ impl Creator {
         }
     }
 
-    fn to_person(&self) -> Person {
+    pub(crate) fn to_person(&self) -> Person {
         let given_name = if self.single_field {
             None
         } else {
@@ -348,6 +387,8 @@ pub fn write_creators(creators: &[Creator]) -> (Vec<Person>, Vec<Person>, Vec<Pe
         match c.role {
             CreatorRole::Author => authors.push(c.to_person()),
             CreatorRole::Editor => editors.push(c.to_person()),
+            // Stored on the series parent, not here — `entry::apply_fields_to_yaml` handles it.
+            CreatorRole::SeriesEditor => {}
             other => {
                 let role = other
                     .person_role()
@@ -361,6 +402,38 @@ pub fn write_creators(creators: &[Creator]) -> (Vec<Person>, Vec<Person>, Vec<Pe
     }
 
     (authors, editors, affiliated)
+}
+
+/// Whether two creator lists write the same thing to disk: the same people in the same order
+/// within each role, regardless of how the roles are interleaved in the list. The editor
+/// groups one person's several roles into one row, so its list can order roles differently
+/// from [`parse_creators`] while meaning exactly the same entry.
+pub fn same_creators(a: &[Creator], b: &[Creator]) -> bool {
+    let series = |cs: &[Creator]| -> Vec<Person> {
+        cs.iter()
+            .filter(|c| c.role == CreatorRole::SeriesEditor)
+            .map(Creator::to_person)
+            .collect()
+    };
+    let (aa, ae, af) = write_creators(a);
+    let (ba, be, bf) = write_creators(b);
+    // Affiliated groups compare as a role → names map: the order the groups themselves are
+    // written in changes nothing a citation style reads.
+    let groups = |gs: Vec<PersonsWithRoles>| {
+        let mut v: Vec<(String, Vec<Person>)> = gs
+            .into_iter()
+            .map(|g| (format!("{:?}", g.role), g.names))
+            .collect();
+        v.sort_by(|x, y| x.0.cmp(&y.0));
+        v
+    };
+    aa == ba && ae == be && groups(af) == groups(bf) && series(a) == series(b)
+}
+
+/// The same person, for grouping one person's several roles into one editor row: equal names
+/// (family, given, prefix, suffix), whatever the role.
+pub fn same_person(a: &Creator, b: &Creator) -> bool {
+    a.to_person() == b.to_person() && a.single_field == b.single_field
 }
 
 /// The sort/citation-key family name: the first `author`, else the first `editor`, else the
@@ -485,6 +558,23 @@ mod tests {
         let (authors, _, _) = write_creators(&creators);
         assert_eq!(authors[0].prefix.as_deref(), Some("van"));
         assert_eq!(authors[0].suffix.as_deref(), Some("Jr."));
+    }
+
+    #[test]
+    fn same_creators_ignores_how_roles_interleave() {
+        let flat = vec![
+            Creator::new(CreatorRole::Editor, "Roe", "Rick"),
+            Creator::new(CreatorRole::Editor, "Poe", "Pat"),
+            Creator::new(CreatorRole::Translator, "Roe", "Rick"),
+        ];
+        // The editor's grouped-row order: Roe's two roles together.
+        let grouped = vec![flat[0].clone(), flat[2].clone(), flat[1].clone()];
+        assert!(same_creators(&flat, &grouped));
+        // Swapping the editors' order is a real change.
+        let swapped = vec![flat[1].clone(), flat[0].clone(), flat[2].clone()];
+        assert!(!same_creators(&flat, &swapped));
+        assert!(same_person(&flat[0], &flat[2]));
+        assert!(!same_person(&flat[0], &flat[1]));
     }
 
     #[test]

@@ -13,7 +13,6 @@
 use std::path::Path;
 
 use serde_json::Value as Json;
-use serde_yaml_ng::{Mapping, Value};
 
 use crate::creator::{Creator, CreatorRole};
 use crate::error::{BibError, Result};
@@ -21,53 +20,103 @@ use crate::import::{ImportOptions, ImportReport};
 use crate::library::Library;
 use crate::{entry, util};
 
-/// What kind of work a record describes — the small common ground between RIS and CSL types.
+/// What kind of work a record describes — the common ground between RIS and CSL types,
+/// each one of Kartoteka's kinds (`crate::item_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Article,
+    Magazine,
     Newspaper,
     Book,
+    Anthology,
     Chapter,
+    Encyclopedia,
     Conference,
     Thesis,
     Report,
     Web,
     Blog,
+    Forum,
     Manuscript,
+    Letter,
+    Preprint,
+    Patent,
+    Case,
+    Statute,
+    Bill,
+    Artwork,
+    Map,
+    Software,
+    Dataset,
+    Presentation,
+    Film,
+    Video,
+    Audio,
+    Podcast,
+    Interview,
+    Broadcast,
     Misc,
 }
 
 impl Kind {
-    /// `(Hayagriva entry type, type of the parent that holds the container title)`.
-    fn hayagriva(self) -> (&'static str, &'static str) {
-        match self {
-            Kind::Article => ("article", "periodical"),
-            Kind::Newspaper => ("article", "newspaper"),
-            Kind::Book => ("book", "book"),
-            Kind::Chapter => ("chapter", "anthology"),
-            Kind::Conference => ("conference", "proceedings"),
-            Kind::Thesis => ("thesis", "misc"),
-            Kind::Report => ("report", "misc"),
-            Kind::Web => ("web", "web"),
-            Kind::Blog => ("blog", "web"),
-            Kind::Manuscript => ("manuscript", "misc"),
-            Kind::Misc => ("misc", "misc"),
-        }
+    /// The kind of work it is in the editor, which says how it's written.
+    pub fn item_kind(self) -> &'static crate::item_kind::ItemKind {
+        let id = match self {
+            Kind::Article => "journal-article",
+            Kind::Magazine => "magazine-article",
+            Kind::Newspaper => "newspaper-article",
+            Kind::Book => "book",
+            Kind::Anthology => "anthology",
+            Kind::Chapter => "book-chapter",
+            Kind::Encyclopedia => "encyclopedia-entry",
+            Kind::Conference => "conference-paper",
+            Kind::Thesis => "thesis",
+            Kind::Report => "report",
+            Kind::Web => "web-page",
+            Kind::Blog => "blog-post",
+            Kind::Forum => "forum-post",
+            Kind::Manuscript => "manuscript",
+            Kind::Letter => "letter",
+            Kind::Preprint => "preprint",
+            Kind::Patent => "patent",
+            Kind::Case => "case",
+            Kind::Statute => "statute",
+            Kind::Bill => "bill",
+            Kind::Artwork => "artwork",
+            Kind::Map => "map",
+            Kind::Software => "software",
+            Kind::Dataset => "dataset",
+            Kind::Presentation => "presentation",
+            Kind::Film => "film",
+            Kind::Video => "video",
+            Kind::Audio => "audio",
+            Kind::Podcast => "podcast-episode",
+            Kind::Interview => "interview",
+            Kind::Broadcast => "tv-episode",
+            Kind::Misc => "misc",
+        };
+        crate::item_kind::by_id(id).expect("every Kind names an item kind")
     }
 }
 
-/// One imported reference, independent of the format it came from.
+/// One imported reference, independent of the format it came from. Every field but the
+/// kind, key, tags and record is an [`entry::EntryFields`] field of the same name.
 #[derive(Debug, Clone, Default)]
 pub struct Work {
     pub kind: Option<Kind>,
     /// A citation key to keep, if the source supplied a usable one.
     pub key: Option<String>,
     pub title: String,
+    pub short_title: String,
     pub creators: Vec<Creator>,
     /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
     pub date: String,
     /// Journal, book or proceedings title.
     pub container: String,
+    /// Journal abbreviation.
+    pub container_short: String,
+    pub series: String,
+    pub series_number: String,
     pub volume: String,
     pub issue: String,
     pub pages: String,
@@ -76,84 +125,160 @@ pub struct Work {
     pub doi: String,
     pub isbn: String,
     pub issn: String,
+    pub pmid: String,
+    pub pmcid: String,
     pub url: String,
+    /// `YYYY-MM-DD`.
+    pub accessed: String,
     pub language: String,
     pub edition: String,
+    pub volume_total: String,
+    pub page_total: String,
+    pub chapter: String,
+    pub genre: String,
+    pub abstract_text: String,
+    /// Zotero's Extra (Hayagriva `note`).
+    pub extra: String,
+    pub archive: String,
+    pub archive_location: String,
+    pub call_number: String,
+    pub number: String,
+    pub version: String,
+    pub organization: String,
+    pub runtime: String,
+    pub original_date: String,
+    pub original_title: String,
+    pub original_publisher: String,
+    pub original_location: String,
+    /// Note `record:` values (`crate::record`): Rights, Library Catalog, Scale, …
+    pub record: std::collections::BTreeMap<String, String>,
     pub tags: Vec<String>,
     /// Source fields that had no home in the entry, for the report.
     pub unmapped: Vec<String>,
 }
 
 impl Work {
-    /// The entry's fields as a Hayagriva mapping (without its key).
-    fn fields(&self) -> Result<Mapping> {
-        let s = |v: &str| Value::String(v.to_string());
-        let (entry_type, parent_type) = self.kind.unwrap_or(Kind::Misc).hayagriva();
-        let mut m = Mapping::new();
-        m.insert(s("type"), s(entry_type));
-        if !self.title.trim().is_empty() {
-            m.insert(s("title"), s(self.title.trim()));
-        }
-        entry::write_creators_into(&mut m, &self.creators)?;
-        if !self.date.is_empty() {
-            m.insert(s("date"), s(&self.date));
-        }
-        let set = |m: &mut Mapping, key: &str, value: &str| {
-            if !value.trim().is_empty() {
-                m.insert(
-                    Value::String(key.to_string()),
-                    Value::String(value.trim().to_string()),
-                );
-            }
-        };
-        set(&mut m, "edition", &self.edition);
-        set(&mut m, "language", &self.language);
-        set(&mut m, "volume", &self.volume);
-        set(&mut m, "issue", &self.issue);
-        set(&mut m, "page-range", &self.pages);
-        if !self.url.trim().is_empty() {
-            m.insert(s("url"), s(self.url.trim()));
-        }
-        // publisher + place share one key, as everywhere else in the library.
-        match (self.publisher.trim(), self.place.trim()) {
-            ("", "") => {}
-            (name, "") => {
-                m.insert(s("publisher"), s(name));
-            }
-            (name, place) => {
-                let mut p = Mapping::new();
-                if !name.is_empty() {
-                    p.insert(s("name"), s(name));
-                }
-                p.insert(s("location"), s(place));
-                m.insert(s("publisher"), Value::Mapping(p));
-            }
-        }
-        let mut serial = Mapping::new();
-        set(&mut serial, "doi", &self.doi);
-        set(&mut serial, "isbn", &self.isbn);
-        set(&mut serial, "issn", &self.issn);
-        if !serial.is_empty() {
-            m.insert(s("serial-number"), Value::Mapping(serial));
-        }
-        if !self.container.trim().is_empty() {
-            let mut parent = Mapping::new();
-            parent.insert(s("type"), s(parent_type));
-            parent.insert(s("title"), s(self.container.trim()));
-            m.insert(s("parent"), Value::Mapping(parent));
-        }
-        Ok(m)
-    }
-
-    /// The entry as one-key Hayagriva YAML under `key`.
+    /// The entry as one-key Hayagriva YAML under `key`, written by the editor's own field
+    /// writer ([`entry::apply_fields_to_yaml`]) so imported series, short titles, original
+    /// publication and the rest land exactly where an edit would put them.
     pub(crate) fn to_yaml(&self, key: &str) -> Result<String> {
-        let mut outer = Mapping::new();
-        outer.insert(
-            Value::String(key.to_string()),
-            Value::Mapping(self.fields()?),
-        );
-        serde_yaml_ng::to_string(&Value::Mapping(outer)).map_err(|e| BibError::Import {
-            message: format!("could not build entry YAML: {e}"),
+        let kind = self.kind.unwrap_or(Kind::Misc).item_kind();
+        let base = format!("_:\n  type: {}\n", kind.entry_type);
+        let current = entry::read_fields(&entry::parse_single(&base, Path::new("<import>"))?.entry);
+        let t = |s: &str| s.trim().to_string();
+        let title = if kind.entry_type == "case" {
+            entry::protect_case_title(self.title.trim())
+        } else {
+            t(&self.title)
+        };
+        let mut edited = entry::EntryFields {
+            entry_type: kind.entry_type.to_string(),
+            parent_type: kind.parent_type.to_string(),
+            genre: if self.genre.trim().is_empty() {
+                kind.genre.unwrap_or_default().to_string()
+            } else {
+                t(&self.genre)
+            },
+            title,
+            short_title: t(&self.short_title),
+            creators: self.creators.clone(),
+            year: t(&self.date),
+            container: t(&self.container),
+            container_short: if self.container.trim().is_empty() {
+                String::new()
+            } else {
+                t(&self.container_short)
+            },
+            series: t(&self.series),
+            series_number: if self.series.trim().is_empty() {
+                String::new()
+            } else {
+                t(&self.series_number)
+            },
+            volume: t(&self.volume),
+            issue: t(&self.issue),
+            pages: t(&self.pages),
+            publisher: t(&self.publisher),
+            location: t(&self.place),
+            doi: t(&self.doi),
+            isbn: t(&self.isbn),
+            issn: t(&self.issn),
+            pmid: t(&self.pmid),
+            pmcid: t(&self.pmcid),
+            url: t(&self.url),
+            accessed: if self.url.trim().is_empty() {
+                String::new()
+            } else {
+                t(&self.accessed)
+            },
+            language: t(&self.language),
+            edition: t(&self.edition),
+            volume_total: t(&self.volume_total),
+            page_total: t(&self.page_total),
+            chapter: t(&self.chapter),
+            abstract_text: t(&self.abstract_text),
+            extra: t(&self.extra),
+            archive: t(&self.archive),
+            archive_location: t(&self.archive_location),
+            call_number: t(&self.call_number),
+            number: t(&self.number),
+            version: t(&self.version),
+            organization: t(&self.organization),
+            runtime: if kind.is_media {
+                crate::item_kind::normalize_runtime(&self.runtime).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            original_date: t(&self.original_date),
+            original_title: t(&self.original_title),
+            original_publisher: t(&self.original_publisher),
+            original_location: t(&self.original_location),
+            ..current.clone()
+        };
+        // A series only a few kinds can carry (a web page's would be refused).
+        if !entry::supports_series(kind.entry_type, kind.parent_type) {
+            edited.series.clear();
+            edited.series_number.clear();
+            edited
+                .creators
+                .retain(|c| c.role != CreatorRole::SeriesEditor);
+        }
+        // Source data isn't always clean: a field Hayagriva can't read (a language name it
+        // doesn't know, a malformed date) is dropped rather than failing the whole record.
+        let attempts: [&dyn Fn(&mut entry::EntryFields); 4] = [
+            &|_| {},
+            &|f| f.language.clear(),
+            &|f| {
+                f.language.clear();
+                f.accessed.clear();
+                f.original_date.clear();
+            },
+            &|f| {
+                f.language.clear();
+                f.accessed.clear();
+                f.original_date.clear();
+                f.edition.clear();
+                f.volume_total.clear();
+                f.page_total.clear();
+                f.chapter.clear();
+            },
+        ];
+        let mut last_err = None;
+        for fix in attempts {
+            let mut try_fields = edited.clone();
+            fix(&mut try_fields);
+            match entry::apply_fields_to_yaml(&base, &current, &try_fields)
+                .and_then(|yaml| entry::parse_single(&yaml, Path::new("<import>")))
+            {
+                Ok(parsed) => return entry::serialize_entry_as(&parsed.entry, key),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(BibError::Import {
+            message: format!(
+                "could not build entry YAML: {}",
+                last_err.map(|e| e.to_string()).unwrap_or_default()
+            ),
         })
     }
 }
@@ -224,19 +349,43 @@ fn ris_line(line: &str) -> Option<(&str, &str)> {
 
 fn ris_kind(code: &str) -> Kind {
     match code {
-        "JOUR" | "JFULL" | "MGZN" | "EJOUR" | "ABST" => Kind::Article,
+        "JOUR" | "JFULL" | "EJOUR" | "ABST" | "INPR" => Kind::Article,
+        "MGZN" => Kind::Magazine,
         "NEWS" => Kind::Newspaper,
-        "BOOK" | "EBOOK" | "EDBOOK" | "SER" => Kind::Book,
+        "BOOK" | "EBOOK" | "SER" => Kind::Book,
+        "EDBOOK" | "ANTH" => Kind::Anthology,
         "CHAP" | "ECHAP" => Kind::Chapter,
+        "ENCYC" | "DICT" => Kind::Encyclopedia,
         "CONF" | "CPAPER" => Kind::Conference,
         "THES" => Kind::Thesis,
-        "RPRT" => Kind::Report,
+        "RPRT" | "STAND" | "GOVDOC" => Kind::Report,
         "ELEC" | "WEB" => Kind::Web,
         "BLOG" => Kind::Blog,
         "MANSCPT" | "UNPB" => Kind::Manuscript,
+        "PCOMM" => Kind::Letter,
+        "PAT" => Kind::Patent,
+        "CASE" => Kind::Case,
+        "STAT" => Kind::Statute,
+        "BILL" => Kind::Bill,
+        "ART" => Kind::Artwork,
+        "MAP" => Kind::Map,
+        "COMP" => Kind::Software,
+        "DATA" | "AGGR" => Kind::Dataset,
+        "SLIDE" => Kind::Presentation,
+        "MPCT" => Kind::Film,
+        "VIDEO" => Kind::Video,
+        "SOUND" | "MUSIC" => Kind::Audio,
         _ => Kind::Misc,
     }
 }
+
+/// Every RIS tag [`ris_work`] reads; anything else is reported as unmapped.
+const RIS_MAPPED: &[&str] = &[
+    "TY", "TI", "T1", "T2", "T3", "BT", "JO", "JF", "JA", "J2", "ST", "VL", "IS", "CP", "PB", "CY",
+    "DO", "DI", "UR", "L1", "L2", "LA", "ET", "KW", "DA", "PY", "Y1", "Y2", "SP", "EP", "SN", "AU",
+    "A1", "A2", "A3", "ED", "A4", "TA", "ID", "ER", "AB", "N2", "DB", "DP", "AN", "CN", "M1", "M3",
+    "NV", "RP", "SE",
+];
 
 fn ris_work(fields: &[(String, String)]) -> Work {
     let get = |tags: &[&str]| -> String {
@@ -254,23 +403,79 @@ fn ris_work(fields: &[(String, String)]) -> Work {
     };
 
     let kind = ris_kind(&get(&["TY"]));
+    let ik = kind.item_kind();
+    // Chapters and papers keep their book/proceedings title in T2 (or BT); journals in
+    // JO/JF/T2. A book has no container, so its T2 is its series (as Zotero writes it).
+    let secondary = get(&["T2", "JO", "JF", "BT"]);
+    let (container, series) = if ik.has_container {
+        (secondary, get(&["T3"]))
+    } else {
+        (String::new(), {
+            let t3 = get(&["T3"]);
+            if t3.is_empty() {
+                secondary
+            } else {
+                t3
+            }
+        })
+    };
+    let abbreviation = get(&["J2", "JA"]);
+    let (container, container_short) = if container.is_empty() && ik.has_container {
+        (abbreviation, String::new())
+    } else {
+        (container, abbreviation)
+    };
     let mut work = Work {
         kind: Some(kind),
         title: get(&["TI", "T1"]),
-        // Chapters and papers keep their book/proceedings title in T2 (or BT); journals in JO/JF/T2.
-        container: get(&["T2", "JO", "JF", "BT", "JA"]),
+        short_title: get(&["ST"]),
+        container,
+        container_short,
+        series,
         volume: get(&["VL"]),
         issue: get(&["IS", "CP"]),
         publisher: get(&["PB"]),
         place: get(&["CY"]),
         doi: clean_doi(&get(&["DO", "DI"])),
         url: get(&["UR", "L1", "L2"]),
+        accessed: ris_date(&get(&["Y2"])),
         language: get(&["LA"]),
         edition: get(&["ET"]),
+        volume_total: get(&["NV"]),
+        abstract_text: get(&["AB", "N2"]),
+        archive: get(&["DB"]),
+        archive_location: get(&["AN"]),
+        call_number: get(&["CN"]),
+        genre: get(&["M3"]),
         tags: all(&["KW"]),
         date: ris_date(&get(&["DA", "PY", "Y1"])),
         ..Work::default()
     };
+    // A book's volume in a series is its number in it.
+    if !ik.has_container && !work.series.is_empty() && ik.entry_type == "book" {
+        work.series_number = std::mem::take(&mut work.volume);
+    }
+    // M1 is the record's number: a report's, a patent's, a bill's or a case's docket.
+    if matches!(
+        kind,
+        Kind::Report | Kind::Patent | Kind::Case | Kind::Statute | Kind::Bill
+    ) {
+        work.number = get(&["M1"]);
+    }
+    if kind == Kind::Statute {
+        let section = get(&["SE"]);
+        if !section.is_empty() {
+            work.record.insert("section".into(), section);
+        }
+    }
+    let catalog = get(&["DP"]);
+    if !catalog.is_empty() {
+        work.record.insert("library-catalog".into(), catalog);
+    }
+    let reprint = get(&["RP"]);
+    if !reprint.is_empty() {
+        work.record.insert("reprint-edition".into(), reprint);
+    }
 
     let (start, end) = (get(&["SP"]), get(&["EP"]));
     work.pages = match (start.as_str(), end.as_str()) {
@@ -278,6 +483,10 @@ fn ris_work(fields: &[(String, String)]) -> Work {
         (s, "") => s.to_string(),
         (s, e) => format!("{s}-{e}"),
     };
+    // A book's SP is its page count, not a page.
+    if !ik.has_container && end.is_empty() && start.chars().all(|c| c.is_ascii_digit()) {
+        work.page_total = std::mem::take(&mut work.pages);
+    }
 
     // SN holds an ISBN for books and an ISSN for serials; tell them apart by the check digit.
     let sn = get(&["SN"]);
@@ -292,22 +501,29 @@ fn ris_work(fields: &[(String, String)]) -> Work {
             work.creators.push(person(CreatorRole::Author, &name));
         }
     }
-    for name in all(&["A2", "ED"]) {
+    // A2 is a chapter's or paper's book editor, but a book's series editor (Zotero).
+    let a2_role = if ik.has_container {
+        CreatorRole::Editor
+    } else {
+        CreatorRole::SeriesEditor
+    };
+    for name in all(&["A2"]) {
+        work.creators.push(person(a2_role, &name));
+    }
+    for name in all(&["ED"]) {
         work.creators.push(person(CreatorRole::Editor, &name));
+    }
+    for name in all(&["A3"]) {
+        work.creators.push(person(CreatorRole::SeriesEditor, &name));
     }
     for name in all(&["A4", "TA"]) {
         work.creators.push(person(CreatorRole::Translator, &name));
     }
 
-    const MAPPED: &[&str] = &[
-        "TY", "TI", "T1", "T2", "BT", "JO", "JF", "JA", "VL", "IS", "CP", "PB", "CY", "DO", "DI",
-        "UR", "L1", "L2", "LA", "ET", "KW", "DA", "PY", "Y1", "SP", "EP", "SN", "AU", "A1", "A2",
-        "ED", "A4", "TA", "ID", "ER",
-    ];
     let mut unmapped: Vec<String> = fields
         .iter()
         .map(|(k, _)| k.clone())
-        .filter(|k| !MAPPED.contains(&k.as_str()))
+        .filter(|k| !RIS_MAPPED.contains(&k.as_str()))
         .collect();
     unmapped.sort();
     unmapped.dedup();
@@ -407,19 +623,107 @@ pub fn parse_csl_json(text: &str) -> Result<Vec<Work>> {
 
 fn csl_kind(t: &str) -> Kind {
     match t {
-        "article-journal" | "article-magazine" | "article" => Kind::Article,
+        "article-journal" => Kind::Article,
+        "article-magazine" => Kind::Magazine,
         "article-newspaper" => Kind::Newspaper,
-        "book" => Kind::Book,
-        "chapter" | "entry-encyclopedia" | "entry-dictionary" | "entry" => Kind::Chapter,
+        // Zotero writes a preprint as CSL's plain `article`.
+        "article" => Kind::Preprint,
+        "book" | "classic" => Kind::Book,
+        "collection" => Kind::Anthology,
+        "chapter" => Kind::Chapter,
+        "entry-encyclopedia" | "entry-dictionary" | "entry" => Kind::Encyclopedia,
         "paper-conference" => Kind::Conference,
         "thesis" => Kind::Thesis,
-        "report" => Kind::Report,
+        "report" | "standard" => Kind::Report,
         "webpage" => Kind::Web,
-        "post-weblog" | "post" => Kind::Blog,
+        "post-weblog" => Kind::Blog,
+        "post" => Kind::Forum,
         "manuscript" => Kind::Manuscript,
+        "personal_communication" => Kind::Letter,
+        "patent" => Kind::Patent,
+        "legal_case" => Kind::Case,
+        "legislation" | "regulation" | "treaty" => Kind::Statute,
+        "bill" => Kind::Bill,
+        "graphic" | "figure" => Kind::Artwork,
+        "map" => Kind::Map,
+        "software" => Kind::Software,
+        "dataset" => Kind::Dataset,
+        "speech" => Kind::Presentation,
+        "motion_picture" => Kind::Film,
+        "broadcast" => Kind::Broadcast,
+        "song" => Kind::Audio,
+        "interview" => Kind::Interview,
         _ => Kind::Misc,
     }
 }
+
+/// Every CSL-JSON variable [`csl_work`] reads; anything else is reported as unmapped.
+const CSL_MAPPED: &[&str] = &[
+    "id",
+    "citation-key",
+    "type",
+    "title",
+    "title-short",
+    "shortTitle",
+    "container-title",
+    "container-title-short",
+    "journalAbbreviation",
+    "collection-title",
+    "collection-number",
+    "volume",
+    "issue",
+    "page",
+    "publisher",
+    "publisher-place",
+    "DOI",
+    "URL",
+    "accessed",
+    "language",
+    "edition",
+    "ISBN",
+    "ISSN",
+    "PMID",
+    "PMCID",
+    "issued",
+    "author",
+    "editor",
+    "translator",
+    "collection-editor",
+    "director",
+    "interviewer",
+    "composer",
+    "illustrator",
+    "compiler",
+    "contributor",
+    "producer",
+    "executive-producer",
+    "keyword",
+    "abstract",
+    "note",
+    "archive",
+    "archive_location",
+    "archive-location",
+    "call-number",
+    "number",
+    "version",
+    "authority",
+    "genre",
+    "medium",
+    "number-of-volumes",
+    "number-of-pages",
+    "chapter-number",
+    "dimensions",
+    "scale",
+    "source",
+    "status",
+    "event-title",
+    "event",
+    "event-place",
+    "original-date",
+    "original-title",
+    "original-publisher",
+    "original-publisher-place",
+];
 
 fn csl_work(item: &Json) -> Work {
     let text = |k: &str| -> String {
@@ -429,22 +733,68 @@ fn csl_work(item: &Json) -> Work {
             _ => String::new(),
         }
     };
+    let first = |keys: &[&str]| -> String {
+        keys.iter()
+            .map(|k| text(k))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
+    };
 
+    let kind = csl_kind(&text("type"));
+    let ik = kind.item_kind();
     let mut work = Work {
-        kind: Some(csl_kind(&text("type"))),
+        kind: Some(kind),
         title: text("title"),
-        container: text("container-title"),
+        short_title: first(&["title-short", "shortTitle"]),
+        container: first(&["container-title", "event-title", "event"]),
+        container_short: first(&["container-title-short", "journalAbbreviation"]),
+        series: text("collection-title"),
+        series_number: text("collection-number"),
         volume: text("volume"),
         issue: text("issue"),
         pages: text("page"),
         publisher: text("publisher"),
-        place: text("publisher-place"),
+        place: first(&["publisher-place", "event-place"]),
         doi: clean_doi(&text("DOI")),
+        pmid: text("PMID"),
+        pmcid: text("PMCID"),
         url: text("URL"),
+        accessed: csl_date(&item["accessed"]),
         language: text("language"),
         edition: text("edition"),
+        volume_total: text("number-of-volumes"),
+        page_total: text("number-of-pages"),
+        chapter: text("chapter-number"),
+        genre: text("genre"),
+        abstract_text: text("abstract"),
+        // Zotero writes its Extra field as CSL `note`.
+        extra: text("note"),
+        archive: text("archive"),
+        archive_location: first(&["archive_location", "archive-location"]),
+        call_number: text("call-number"),
+        number: text("number"),
+        version: text("version"),
+        organization: text("authority"),
+        original_date: csl_date(&item["original-date"]),
+        original_title: text("original-title"),
+        original_publisher: text("original-publisher"),
+        original_location: text("original-publisher-place"),
         ..Work::default()
     };
+    if ik.is_media {
+        work.runtime = text("dimensions");
+    }
+    for (variable, key) in [
+        ("medium", "medium"),
+        ("scale", "scale"),
+        ("source", "library-catalog"),
+        ("status", "legal-status"),
+    ] {
+        let v = text(variable);
+        if !v.is_empty() {
+            work.record.insert(key.to_string(), v);
+        }
+    }
     if let Some(isbn) = crate::identify::isbn13(&text("ISBN")) {
         work.isbn = isbn;
     }
@@ -458,23 +808,58 @@ fn csl_work(item: &Json) -> Work {
         .map(|k| text(k))
         .find(|k| plausible_key(k));
 
+    let names = |field: &str| -> Vec<(String, String, String)> {
+        item[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                (
+                    p["family"].as_str().unwrap_or("").trim().to_string(),
+                    p["given"].as_str().unwrap_or("").trim().to_string(),
+                    p["literal"].as_str().unwrap_or("").trim().to_string(),
+                )
+            })
+            .collect()
+    };
     for (field, role) in [
         ("author", CreatorRole::Author),
         ("editor", CreatorRole::Editor),
         ("translator", CreatorRole::Translator),
+        ("collection-editor", CreatorRole::SeriesEditor),
+        ("director", CreatorRole::Director),
+        ("composer", CreatorRole::Composer),
+        ("illustrator", CreatorRole::Illustrator),
+        ("compiler", CreatorRole::Compiler),
+        ("contributor", CreatorRole::Collaborator),
+        ("producer", CreatorRole::Producer),
+        ("executive-producer", CreatorRole::ExecutiveProducer),
     ] {
-        for p in item[field].as_array().into_iter().flatten() {
-            let (family, given, literal) = (
-                p["family"].as_str().unwrap_or("").trim(),
-                p["given"].as_str().unwrap_or("").trim(),
-                p["literal"].as_str().unwrap_or("").trim(),
-            );
+        for (family, given, literal) in names(field) {
             if !family.is_empty() {
-                work.creators.push(Creator::new(role, family, given));
+                work.creators.push(Creator::new(role, &family, &given));
             } else if !literal.is_empty() {
-                work.creators.push(Creator::new_single_field(role, literal));
+                work.creators
+                    .push(Creator::new_single_field(role, &literal));
             }
         }
+    }
+    // An interview's interviewer is written as its genre (`crate::item_kind`).
+    if kind == Kind::Interview {
+        let interviewer = names("interviewer")
+            .into_iter()
+            .map(|(family, given, literal)| {
+                if family.is_empty() {
+                    literal
+                } else if given.is_empty() {
+                    family
+                } else {
+                    format!("{given} {family}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        work.genre = crate::item_kind::genre_for_interviewer(&interviewer);
     }
 
     // Zotero writes tags as a `keyword` string ("a, b") in some exports.
@@ -484,34 +869,11 @@ fn csl_work(item: &Json) -> Work {
         .filter(|t| !t.is_empty())
         .collect();
 
-    const MAPPED: &[&str] = &[
-        "id",
-        "citation-key",
-        "type",
-        "title",
-        "container-title",
-        "volume",
-        "issue",
-        "page",
-        "publisher",
-        "publisher-place",
-        "DOI",
-        "URL",
-        "language",
-        "edition",
-        "ISBN",
-        "ISSN",
-        "issued",
-        "author",
-        "editor",
-        "translator",
-        "keyword",
-    ];
     work.unmapped = item
         .as_object()
         .map(|o| {
             o.keys()
-                .filter(|k| !MAPPED.contains(&k.as_str()))
+                .filter(|k| !CSL_MAPPED.contains(&k.as_str()))
                 .cloned()
                 .collect()
         })
@@ -641,8 +1003,22 @@ impl Library {
             }
         }
 
-        // Tags (and a date-added) go in each entry's note.
+        // Tags (and a date-added) go in each entry's note, with the record fields Hayagriva
+        // has no place for and, for a kind written like another, its item type.
         for (key, work) in &written {
+            let mut record = work.record.clone();
+            let kind = work.kind.unwrap_or(Kind::Misc).item_kind();
+            if kind.matches == crate::item_kind::Match::Hint {
+                record.insert(crate::record::ITEM_TYPE.to_string(), kind.id.to_string());
+            }
+            if !record.is_empty() {
+                let mut merged = self
+                    .load_note(key)?
+                    .map(|n| n.frontmatter.record)
+                    .unwrap_or_default();
+                merged.extend(record);
+                self.set_record(key, &merged)?;
+            }
             if work.tags.is_empty() {
                 continue;
             }
@@ -744,7 +1120,8 @@ mod tests {
         assert_eq!(works[0].key.as_deref(), Some("cone1970black"));
         assert_eq!(works[0].date, "1970-03");
         assert_eq!(works[0].tags, ["christology", "liberation"]);
-        assert_eq!(works[0].unmapped, ["abstract"]);
+        assert!(works[0].unmapped.is_empty(), "{:?}", works[0].unmapped);
+        assert_eq!(works[0].abstract_text, "A first look.");
         // `citation-key` wins over an opaque Zotero URL id.
         assert_eq!(works[1].key.as_deref(), Some("berdyaev1937destiny"));
         assert_eq!(works[1].isbn, "9780140449136");
@@ -787,5 +1164,143 @@ mod tests {
         ] {
             assert!(!plausible_key(bad), "{bad}");
         }
+    }
+
+    fn read_back(work: &Work) -> entry::EntryFields {
+        let yaml = work.to_yaml("k").unwrap();
+        entry::read_fields(&entry::parse_single(&yaml, Path::new("x")).unwrap().entry)
+    }
+
+    #[test]
+    fn zotero_csl_json_fills_the_whole_field_set() {
+        let json = r#"[
+          {"id":"doe1999book","type":"book","title":"The Book: A Study","title-short":"The Book",
+           "author":[{"family":"Doe","given":"Jane"}],
+           "collection-title":"Library of Theology","collection-number":"12",
+           "collection-editor":[{"family":"Roe","given":"Rick"}],
+           "edition":"2","number-of-pages":"412","language":"en","publisher":"Fortress",
+           "issued":{"date-parts":[[1999,5,3]]},"original-date":{"date-parts":[[1937]]},
+           "abstract":"About it.","note":"Reprinted 2004.","archive":"Some Archive",
+           "archive_location":"Box 4","call-number":"BT 75","source":"WorldCat",
+           "URL":"https://example.org/","accessed":{"date-parts":[[2026,11,30]]}},
+          {"id":"m","type":"article-magazine","title":"The Age of Example",
+           "container-title":"Example Weekly","issued":{"date-parts":[[2020,3,4]]}},
+          {"id":"c","type":"legal_case","title":"Doe v. Roe","authority":"Supreme Court",
+           "container-title":"U.S.","volume":"410","page":"113","issued":{"date-parts":[[1973]]}},
+          {"id":"i","type":"interview","title":"On Hope","author":[{"family":"Doe","given":"Jane"}],
+           "interviewer":[{"family":"Ayed","given":"Nahlah"}],"container-title":"Ideas",
+           "dimensions":"54 min"}
+        ]"#;
+        let works = parse_csl_json(json).unwrap();
+        assert!(works[0].unmapped.is_empty(), "{:?}", works[0].unmapped);
+        let f = read_back(&works[0]);
+        assert_eq!(
+            (f.series.as_str(), f.series_number.as_str()),
+            ("Library of Theology", "12")
+        );
+        assert!(f
+            .creators
+            .iter()
+            .any(|c| c.role == CreatorRole::SeriesEditor && c.family == "Roe"));
+        assert_eq!(f.short_title, "The Book");
+        assert_eq!((f.edition.as_str(), f.page_total.as_str()), ("2", "412"));
+        assert_eq!(f.year, "1999-05-03");
+        assert_eq!(f.original_date, "1937");
+        assert_eq!(
+            (f.abstract_text.as_str(), f.extra.as_str()),
+            ("About it.", "Reprinted 2004.")
+        );
+        assert_eq!(
+            (f.archive_location.as_str(), f.call_number.as_str()),
+            ("Box 4", "BT 75")
+        );
+        assert_eq!(f.accessed, "2026-11-30");
+        assert_eq!(
+            works[0].record.get("library-catalog").map(String::as_str),
+            Some("WorldCat")
+        );
+
+        assert_eq!(works[1].kind, Some(Kind::Magazine));
+        let f = read_back(&works[1]);
+        assert_eq!(
+            (f.entry_type.as_str(), f.parent_type.as_str()),
+            ("article", "newspaper")
+        );
+
+        let f = read_back(&works[2]);
+        assert_eq!(
+            (f.entry_type.as_str(), f.organization.as_str()),
+            ("case", "Supreme Court")
+        );
+        assert_eq!(f.title, "Doe v. Roe");
+
+        let f = read_back(&works[3]);
+        assert_eq!(f.genre, "Interview by Nahlah Ayed");
+        assert_eq!(f.runtime, "54:00");
+    }
+
+    #[test]
+    fn zotero_ris_fills_series_and_record_fields() {
+        let ris = "TY  - BOOK\nAU  - Doe, Jane\nA2  - Roe, Rick\nTI  - The Book\nT2  - Library of Theology\nVL  - 12\nPB  - Fortress\nPY  - 1999\nSP  - 412\nST  - Book\nDP  - WorldCat\nCN  - BT 75\nLA  - en\nER  - \nTY  - MGZN\nAU  - Doe, Jane\nTI  - The Age of Example\nT2  - Example Weekly\nDA  - 2020/03/04/\nER  - \n";
+        let works = parse_ris(ris).unwrap();
+        assert!(works[0].unmapped.is_empty(), "{:?}", works[0].unmapped);
+        let f = read_back(&works[0]);
+        assert_eq!(
+            (f.series.as_str(), f.series_number.as_str()),
+            ("Library of Theology", "12")
+        );
+        assert_eq!(f.volume, "");
+        assert_eq!(f.page_total, "412");
+        assert_eq!(f.short_title, "Book");
+        assert_eq!(f.call_number, "BT 75");
+        assert!(f
+            .creators
+            .iter()
+            .any(|c| c.role == CreatorRole::SeriesEditor));
+        assert_eq!(
+            works[0].record.get("library-catalog").map(String::as_str),
+            Some("WorldCat")
+        );
+        assert_eq!(works[1].kind, Some(Kind::Magazine));
+        assert_eq!(read_back(&works[1]).container, "Example Weekly");
+    }
+
+    #[test]
+    fn a_language_hayagriva_cant_read_is_dropped_not_fatal() {
+        let work = Work {
+            kind: Some(Kind::Book),
+            title: "T".into(),
+            language: "English; German".into(),
+            ..Work::default()
+        };
+        let f = read_back(&work);
+        assert_eq!(f.title, "T");
+        assert_eq!(f.language, "");
+    }
+
+    #[test]
+    fn import_records_the_kind_and_record_fields_in_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::init(dir.path()).unwrap();
+        let json = r#"[{"id":"m2020","type":"article-magazine","title":"The Age",
+            "author":[{"family":"Doe","given":"Jane"}],"container-title":"Example Weekly",
+            "issued":{"date-parts":[[2020]]},"source":"EBSCO"}]"#;
+        lib.import_csl_json(json, &ImportOptions::default())
+            .unwrap();
+        let note = lib.load_note("m2020").unwrap().unwrap();
+        assert_eq!(
+            note.frontmatter
+                .record
+                .get(crate::record::ITEM_TYPE)
+                .map(String::as_str),
+            Some("magazine-article")
+        );
+        assert_eq!(
+            note.frontmatter
+                .record
+                .get("library-catalog")
+                .map(String::as_str),
+            Some("EBSCO")
+        );
     }
 }

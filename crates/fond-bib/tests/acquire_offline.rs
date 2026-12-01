@@ -51,7 +51,7 @@ fn isbn_json_to_yaml_builds_an_entry_that_adds_cleanly() {
     let entry = lib.load_entry(&keys[0]).unwrap().entry;
     let f = fond_bib::entry::read_fields(&entry);
     assert_eq!(f.title, "The Republic");
-    assert_eq!(f.year, "2007");
+    assert_eq!(f.year, "2007-10-01");
     assert_eq!(f.publisher, "Penguin Classics");
     assert_eq!(f.isbn, "9780140449136");
 }

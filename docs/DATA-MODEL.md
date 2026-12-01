@@ -143,6 +143,7 @@ Frontmatter schema (all fields optional except none is required — a bare note 
 | `rating` | int 1–5 | optional |
 | `date-added` | ISO date | set by Kartoteka on first add if absent |
 | `date-read` | ISO date | optional |
+| `record` | map of strings | Zotero/Mendeley fields Hayagriva has no place for and no citation style prints (`rights`, `library-catalog`, `medium`, `scale`, `system`, `programming-language`, `country`, `legal-status`, `code`, `section`, `session`, `legislative-body`, `department`, `reprint-edition`), plus `item-type`, the kind picked in the editor when two kinds are written identically (`magazine-article`, `encyclopedia-entry`, `conference-paper`, `bill`). See `fond_bib::record` and `docs/FIELDS-PLAN.md`. |
 
 Tags, read-status, and rating are **indexed** (`fond-index`) so search can scope on them
 (§Search in `ARCHITECTURE`/`ROADMAP`), but the note file is authoritative — the index is

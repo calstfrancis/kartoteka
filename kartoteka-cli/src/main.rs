@@ -227,6 +227,10 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Change an entry's citation key, moving its note, child notes and sidecars and
+    /// updating collections and relations. Typst documents that cite the old key are listed,
+    /// not edited.
+    RenameKey { old: String, new: String },
     /// Check the library for structural problems. Exits non-zero if any are found.
     Fsck,
     /// Show git working-tree status.
@@ -849,6 +853,22 @@ fn run(cli: Cli) -> CliResult<ExitCode> {
                 to_embed.len(),
                 output.display()
             );
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Command::RenameKey { old, new } => {
+            let library = Library::open(&cli.library)?;
+            check_key(&old)?;
+            if !library.entry_path(&old).exists() {
+                return Err(format!("no entry '{old}'").into());
+            }
+            let citing = library.documents_citing(&old).unwrap_or_default();
+            library.rename_key(&old, &new)?;
+            reindex_after_change(&cli.library, &library);
+            println!("{old} -> {new}");
+            for doc in citing {
+                println!("still cites @{old}: {}", doc.display());
+            }
             Ok(ExitCode::SUCCESS)
         }
 

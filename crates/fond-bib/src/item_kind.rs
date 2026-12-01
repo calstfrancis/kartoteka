@@ -25,6 +25,9 @@ use crate::entry::EntryFields;
 /// One kind of work offered in the type dropdowns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemKind {
+    /// Stable identifier, stored as the note's `record: {item-type: …}` for kinds that are
+    /// written the same way as another (see [`Match::Hint`]). Never shown.
+    pub id: &'static str,
     /// What the dropdown shows.
     pub label: &'static str,
     /// The Hayagriva `type` written for it.
@@ -38,25 +41,82 @@ pub struct ItemKind {
     pub has_container: bool,
     /// Recorded audio/video — the editor offers a running time.
     pub is_media: bool,
+    /// What the editor calls the container ("Published in", "Reporter", …).
+    pub container_label: &'static str,
+    /// How an entry is recognised as this kind, beyond its Hayagriva type.
+    pub matches: Match,
+    /// Other shapes read as this kind: older Kartoteka shapes that cite badly (rewritten into
+    /// this kind's shape the next time the entry is edited) and imported ones that cite fine
+    /// as they are (left alone).
+    pub reads: &'static [Shape],
 }
 
+/// How [`kind_of`] tells kinds that share a Hayagriva type apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Match {
+    /// The kind an entry of this type is unless something more specific matches.
+    Type,
+    /// The entry's parent has this type.
+    Parent(&'static str),
+    /// The entry's genre starts with one of these (lowercase).
+    Genre(&'static [&'static str]),
+    /// Written exactly like another kind, because that's how it cites correctly (a magazine
+    /// article and a newspaper article are both `article` in a `newspaper`): known only from
+    /// the `item-type` the note records ([`crate::record::ITEM_TYPE`]). Without one, the
+    /// entry reads as the other kind — and still cites the same.
+    Hint,
+}
+
+/// A Hayagriva entry shape: its type, and optionally its parent's type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub entry_type: &'static str,
+    pub parent_type: Option<&'static str>,
+    /// Rewrite into the kind's own shape on the next edit.
+    pub reshape: bool,
+}
+
+const fn old(entry_type: &'static str, parent_type: Option<&'static str>) -> Shape {
+    Shape {
+        entry_type,
+        parent_type,
+        reshape: true,
+    }
+}
+
+const fn also(entry_type: &'static str, parent_type: Option<&'static str>) -> Shape {
+    Shape {
+        entry_type,
+        parent_type,
+        reshape: false,
+    }
+}
+
+const PUBLISHED_IN: &str = "Published in";
+
 const fn kind(
+    id: &'static str,
     label: &'static str,
     entry_type: &'static str,
     parent_type: &'static str,
     has_container: bool,
 ) -> ItemKind {
     ItemKind {
+        id,
         label,
         entry_type,
         parent_type,
         genre: None,
         has_container,
         is_media: false,
+        container_label: PUBLISHED_IN,
+        matches: Match::Type,
+        reads: &[],
     }
 }
 
 const fn media(
+    id: &'static str,
     label: &'static str,
     entry_type: &'static str,
     parent_type: &'static str,
@@ -64,32 +124,169 @@ const fn media(
     has_container: bool,
 ) -> ItemKind {
     ItemKind {
+        id,
         label,
         entry_type,
         parent_type,
         genre,
         has_container,
         is_media: true,
+        container_label: "Show / series",
+        matches: Match::Type,
+        reads: &[],
     }
 }
 
-/// Every kind offered, in dropdown order. Where two kinds share a Hayagriva type, [`kind_of`]
-/// tells them apart by parent type and genre; otherwise the first one listed wins.
+impl ItemKind {
+    const fn matching(mut self, matches: Match) -> Self {
+        self.matches = matches;
+        self
+    }
+    const fn genre(mut self, genre: &'static str) -> Self {
+        self.genre = Some(genre);
+        self
+    }
+    const fn container(mut self, label: &'static str) -> Self {
+        self.container_label = label;
+        self
+    }
+    const fn reading(mut self, reads: &'static [Shape]) -> Self {
+        self.reads = reads;
+        self
+    }
+
+    /// Whether `fields` (an entry already read as this kind) is in one of the older shapes
+    /// this kind rewrites into its own on the next edit.
+    pub fn should_reshape(&self, fields: &EntryFields) -> bool {
+        self.reads
+            .iter()
+            .any(|s| s.reshape && shape_matches(s, fields))
+    }
+}
+
+fn shape_matches(shape: &Shape, fields: &EntryFields) -> bool {
+    shape.entry_type == fields.entry_type
+        && shape.parent_type.map_or(true, |p| p == fields.parent_type)
+}
+
+/// Every kind offered, in dropdown order. Where kinds share a Hayagriva type, [`kind_of`]
+/// tells them apart by [`Match`]. Each shape below was chosen by rendering it through
+/// Chicago (notes and author-date), APA, MLA and SBL; where Hayagriva has a closer-sounding
+/// type that cites worse (a `conference`, an `entry` in a `reference`), the one that cites
+/// right wins.
 pub const ITEM_KINDS: &[ItemKind] = &[
-    kind("Book", "book", "periodical", false),
-    kind("Journal article", "article", "periodical", true),
-    kind("Book chapter", "chapter", "anthology", true),
-    kind("Conference paper", "conference", "proceedings", true),
-    kind("Report", "report", "periodical", false),
-    kind("Thesis", "thesis", "periodical", false),
-    kind("Manuscript", "manuscript", "periodical", false),
-    // Hayagriva has no native sermon entry type — "manuscript" (an unpublished written text)
-    // is the closest fit and works whether or not the sermon was ever recorded or posted.
-    kind("Sermon", "manuscript", "periodical", false),
-    kind("Web page", "web", "periodical", true),
-    kind("Blog post", "blog", "periodical", true),
-    kind("Newspaper article", "newspaper", "periodical", true),
+    kind("book", "Book", "book", "periodical", false),
+    kind("book-chapter", "Book chapter", "chapter", "anthology", true).container("Book"),
+    kind(
+        "journal-article",
+        "Journal article",
+        "article",
+        "periodical",
+        true,
+    )
+    .container("Journal"),
+    // A magazine and a newspaper article cite identically: Hayagriva never produces CSL's
+    // `article-magazine`, and an `article` in a `periodical` loses the full date (APA, SBL).
+    kind(
+        "magazine-article",
+        "Magazine article",
+        "article",
+        "newspaper",
+        true,
+    )
+    .matching(Match::Hint)
+    .container("Magazine"),
+    // Before 0.27 this was a `newspaper` (the paper itself) in a `periodical`, which cites
+    // as a book with no newspaper name.
+    kind(
+        "newspaper-article",
+        "Newspaper article",
+        "article",
+        "newspaper",
+        true,
+    )
+    .matching(Match::Parent("newspaper"))
+    .container("Newspaper")
+    .reading(&[old("newspaper", None)]),
+    // A paper in published proceedings cites like a chapter: an `article` in `proceedings`
+    // (what BibTeX's @inproceedings becomes) prints the proceedings' title twice in Chicago
+    // and MLA, and the older `conference` in `proceedings` loses it.
+    kind(
+        "conference-paper",
+        "Conference paper",
+        "chapter",
+        "anthology",
+        true,
+    )
+    .matching(Match::Hint)
+    .container("Proceedings")
+    .reading(&[
+        old("conference", None),
+        also("article", Some("proceedings")),
+    ]),
+    // Cites like a chapter, which is how Chicago and APA treat signed reference entries;
+    // Hayagriva's `entry` in a `reference` (BibTeX's @inreference) loses the work's title.
+    kind(
+        "encyclopedia-entry",
+        "Encyclopedia or dictionary entry",
+        "chapter",
+        "book",
+        true,
+    )
+    .matching(Match::Hint)
+    .container("Encyclopedia or dictionary")
+    .reading(&[old("entry", None)]),
+    kind("thesis", "Thesis", "thesis", "periodical", false),
+    kind("report", "Report", "report", "periodical", false),
+    kind(
+        "report-section",
+        "Report section",
+        "chapter",
+        "report",
+        true,
+    )
+    .matching(Match::Parent("report"))
+    .container("Report"),
+    kind("preprint", "Preprint", "article", "repository", false)
+        .matching(Match::Genre(&["preprint"]))
+        .genre("Preprint"),
+    kind(
+        "manuscript",
+        "Manuscript",
+        "manuscript",
+        "periodical",
+        false,
+    ),
+    kind("letter", "Letter", "manuscript", "periodical", false)
+        .matching(Match::Genre(&["letter"]))
+        .genre("Letter"),
+    kind("email", "Email", "manuscript", "periodical", false)
+        .matching(Match::Genre(&["email", "e-mail"]))
+        .genre("Email"),
+    // Hayagriva has no sermon type; "manuscript" (an unpublished written text) is the closest
+    // fit, and "Sermon" prints as its description.
+    kind("sermon", "Sermon", "manuscript", "periodical", false)
+        .matching(Match::Genre(&["sermon"]))
+        .genre("Sermon"),
+    // A talk at a conference: CSL's `speech` isn't something Hayagriva produces, but a `misc`
+    // in a `conference` prints the meeting's name and place as the event.
+    kind("presentation", "Presentation", "misc", "conference", true)
+        .matching(Match::Parent("conference"))
+        .genre("Paper presentation")
+        .container("Meeting or event"),
+    // A `web` page in a `web` site: in a `periodical` (before 0.27) the site's name is lost.
+    kind("web-page", "Web page", "web", "web", true)
+        .container("Website")
+        .reading(&[old("web", Some("periodical"))]),
+    // An `article` in a `blog`: a `blog` in a `periodical` (before 0.27) loses the blog's
+    // name, and a `post` in a `blog` is missing from Chicago's bibliography.
+    kind("blog-post", "Blog post", "article", "blog", true)
+        .matching(Match::Parent("blog"))
+        .container("Blog")
+        .reading(&[old("blog", None)]),
+    kind("forum-post", "Forum post", "post", "thread", true).container("Forum or thread"),
     media(
+        "podcast-episode",
         "Podcast episode",
         "scene",
         "audio",
@@ -98,15 +295,65 @@ pub const ITEM_KINDS: &[ItemKind] = &[
     ),
     // Default parent `audio`; an interview already inside a video series keeps its `video`
     // parent (see `retype`).
-    media("Interview", "scene", "audio", Some(INTERVIEW), true),
-    media("TV or video episode", "scene", "video", None, true),
-    media("Video", "video", "video", Some("Video"), false),
-    media("Audio recording", "audio", "audio", None, false),
-    kind("Anthology", "anthology", "anthology", true),
+    media(
+        "interview",
+        "Interview",
+        "scene",
+        "audio",
+        Some(INTERVIEW),
+        true,
+    ),
+    media(
+        "tv-episode",
+        "TV or video episode",
+        "scene",
+        "video",
+        None,
+        true,
+    ),
+    media("video", "Video", "video", "video", Some("Video"), false),
+    media("film", "Film", "video", "video", Some("Film"), false).matching(Match::Genre(&[
+        "film",
+        "motion picture",
+        "movie",
+    ])),
+    media("audio", "Audio recording", "audio", "audio", None, false),
+    kind("artwork", "Artwork", "artwork", "periodical", false),
+    kind("map", "Map", "artwork", "periodical", false)
+        .matching(Match::Genre(&["map"]))
+        .genre("Map"),
+    kind("software", "Software", "repository", "periodical", false),
+    kind("dataset", "Dataset", "repository", "periodical", false)
+        .matching(Match::Genre(&["data set", "dataset"]))
+        .genre("Data set"),
+    kind("patent", "Patent", "patent", "periodical", false),
+    // The reporter as a `book` parent: with volume and first page, Chicago and APA cite
+    // "Doe v. Roe, 410 U.S. 113 (Supreme Court 1973)". Hayagriva title-cases " v. " to
+    // " V. " unless it's written `{v.}`, which `entry::apply_fields_to_yaml` does for cases.
+    kind("case", "Legal case", "case", "book", true).container("Reporter"),
+    // Hayagriva cites `legislation` with a publisher as a statute and without one as a bill.
+    kind("statute", "Statute", "legislation", "periodical", false),
+    kind("bill", "Bill", "legislation", "periodical", false).matching(Match::Hint),
+    // An anthology's own `anthology` parent is its series (Hayagriva's `get_collection`), so
+    // it has no "Published in" — see `entry::series_host_is_entry`.
+    kind("anthology", "Anthology", "anthology", "anthology", false),
     // Hayagriva's `anthos` — a poem, story or essay printed in an anthology.
-    kind("Anthology piece", "anthos", "anthology", true),
-    kind("Periodical", "periodical", "periodical", false),
-    kind("Miscellaneous", "misc", "periodical", false),
+    kind(
+        "anthology-piece",
+        "Anthology piece",
+        "anthos",
+        "anthology",
+        true,
+    )
+    .container("Anthology"),
+    kind(
+        "periodical",
+        "Periodical",
+        "periodical",
+        "periodical",
+        false,
+    ),
+    kind("misc", "Miscellaneous", "misc", "periodical", false),
 ];
 
 /// The genre an interview with no interviewer named carries.
@@ -117,10 +364,28 @@ pub fn by_label(label: &str) -> Option<&'static ItemKind> {
     ITEM_KINDS.iter().find(|k| k.label == label)
 }
 
+/// Look a kind up by its [`ItemKind::id`].
+pub fn by_id(id: &str) -> Option<&'static ItemKind> {
+    ITEM_KINDS.iter().find(|k| k.id == id)
+}
+
 /// Index into [`ITEM_KINDS`] of the kind an entry with these fields is, or `None` for a
 /// Hayagriva type no kind covers (the caller keeps it as-is rather than retyping it).
 pub fn kind_of(fields: &EntryFields) -> Option<usize> {
+    kind_of_hinted(fields, None)
+}
+
+/// [`kind_of`], given the `item-type` the entry's note records, which settles kinds written
+/// the same way ([`Match::Hint`]). A hint that doesn't fit the entry's shape is ignored.
+pub fn kind_of_hinted(fields: &EntryFields, hint: Option<&str>) -> Option<usize> {
     let ty = fields.entry_type.as_str();
+    let position = |pred: &dyn Fn(&ItemKind) -> bool| ITEM_KINDS.iter().position(pred);
+    if let Some(i) = hint.and_then(|h| position(&|k| k.id == h)) {
+        let k = &ITEM_KINDS[i];
+        if k.entry_type == ty || k.reads.iter().any(|s| shape_matches(s, fields)) {
+            return Some(i);
+        }
+    }
     if ty == "scene" {
         let label = if interviewer_from_genre(&fields.genre).is_some() {
             "Interview"
@@ -129,9 +394,27 @@ pub fn kind_of(fields: &EntryFields) -> Option<usize> {
         } else {
             "Podcast episode"
         };
-        return ITEM_KINDS.iter().position(|k| k.label == label);
+        return position(&|k| k.label == label);
     }
-    ITEM_KINDS.iter().position(|k| k.entry_type == ty)
+    let genre = fields.genre.trim().to_lowercase();
+    position(&|k| {
+        k.entry_type == ty && matches!(k.matches, Match::Parent(p) if p == fields.parent_type)
+    })
+    .or_else(|| {
+        position(&|k| {
+            k.reads
+                .iter()
+                .any(|s| s.parent_type.is_some() && shape_matches(s, fields))
+        })
+    })
+    .or_else(|| {
+        position(&|k| {
+            k.entry_type == ty
+                && matches!(k.matches, Match::Genre(gs) if gs.iter().any(|g| genre.starts_with(g)))
+        })
+    })
+    .or_else(|| position(&|k| k.entry_type == ty && k.matches == Match::Type))
+    .or_else(|| position(&|k| k.reads.iter().any(|s| shape_matches(s, fields))))
 }
 
 /// Re-type `fields` as `to`: its Hayagriva type, its parent's type, and its genre — but a
@@ -309,7 +592,109 @@ mod tests {
         assert_eq!(label_of(&fields("book", "", "")), "Book");
         // Two kinds share `manuscript`; the first listed wins, as before.
         assert_eq!(label_of(&fields("manuscript", "", "")), "Manuscript");
-        assert_eq!(kind_of(&fields("patent", "", "")), None);
+        assert_eq!(label_of(&fields("patent", "", "")), "Patent");
+        assert_eq!(kind_of(&fields("exhibition", "", "")), None);
+    }
+
+    #[test]
+    fn kinds_sharing_a_type_are_told_apart() {
+        assert_eq!(
+            label_of(&fields("article", "periodical", "")),
+            "Journal article"
+        );
+        assert_eq!(label_of(&fields("article", "", "")), "Journal article");
+        assert_eq!(
+            label_of(&fields("article", "newspaper", "")),
+            "Newspaper article"
+        );
+        assert_eq!(label_of(&fields("article", "blog", "")), "Blog post");
+        assert_eq!(label_of(&fields("article", "", "Preprint")), "Preprint");
+        assert_eq!(
+            label_of(&fields("article", "proceedings", "")),
+            "Conference paper"
+        );
+        assert_eq!(
+            label_of(&fields("chapter", "anthology", "")),
+            "Book chapter"
+        );
+        assert_eq!(label_of(&fields("chapter", "book", "")), "Book chapter");
+        assert_eq!(label_of(&fields("chapter", "report", "")), "Report section");
+        assert_eq!(label_of(&fields("manuscript", "", "Letter")), "Letter");
+        assert_eq!(
+            label_of(&fields("manuscript", "", "Letter to Rick Roe")),
+            "Letter"
+        );
+        assert_eq!(label_of(&fields("manuscript", "", "Sermon")), "Sermon");
+        assert_eq!(label_of(&fields("manuscript", "", "")), "Manuscript");
+        assert_eq!(
+            label_of(&fields("misc", "conference", "Lecture")),
+            "Presentation"
+        );
+        assert_eq!(label_of(&fields("misc", "", "")), "Miscellaneous");
+        assert_eq!(label_of(&fields("artwork", "", "Map")), "Map");
+        assert_eq!(label_of(&fields("artwork", "", "Oil on canvas")), "Artwork");
+        assert_eq!(label_of(&fields("repository", "", "Data set")), "Dataset");
+        assert_eq!(label_of(&fields("repository", "", "")), "Software");
+        assert_eq!(label_of(&fields("video", "", "Film")), "Film");
+        assert_eq!(label_of(&fields("legislation", "", "")), "Statute");
+        assert_eq!(label_of(&fields("case", "book", "")), "Legal case");
+        assert_eq!(label_of(&fields("post", "thread", "")), "Forum post");
+    }
+
+    #[test]
+    fn a_recorded_item_type_settles_kinds_written_the_same_way() {
+        let hinted =
+            |f: &EntryFields, h: &str| ITEM_KINDS[kind_of_hinted(f, Some(h)).unwrap()].label;
+        let news = fields("article", "newspaper", "");
+        assert_eq!(hinted(&news, "magazine-article"), "Magazine article");
+        let chapter = fields("chapter", "book", "");
+        assert_eq!(
+            hinted(&chapter, "encyclopedia-entry"),
+            "Encyclopedia or dictionary entry"
+        );
+        assert_eq!(hinted(&chapter, "conference-paper"), "Conference paper");
+        assert_eq!(hinted(&fields("legislation", "", ""), "bill"), "Bill");
+        // A hint that doesn't fit the entry is ignored.
+        assert_eq!(hinted(&fields("book", "", ""), "magazine-article"), "Book");
+        // Every hint-only kind shares its shape with a kind found without one.
+        for k in ITEM_KINDS.iter().filter(|k| k.matches == Match::Hint) {
+            let f = fields(k.entry_type, k.parent_type, k.genre.unwrap_or_default());
+            assert_ne!(label_of(&f), k.label, "{} needs its hint", k.label);
+            assert_eq!(hinted(&f, k.id), k.label);
+        }
+    }
+
+    #[test]
+    fn every_kind_reads_back_as_itself() {
+        for k in ITEM_KINDS {
+            let f = fields(k.entry_type, k.parent_type, k.genre.unwrap_or_default());
+            let i = kind_of_hinted(&f, Some(k.id)).unwrap();
+            assert_eq!(ITEM_KINDS[i].label, k.label);
+        }
+        let ids: std::collections::HashSet<_> = ITEM_KINDS.iter().map(|k| k.id).collect();
+        assert_eq!(ids.len(), ITEM_KINDS.len(), "duplicate kind id");
+    }
+
+    #[test]
+    fn older_shapes_are_read_and_marked_for_reshaping() {
+        let old_news = fields("newspaper", "periodical", "");
+        let k = &ITEM_KINDS[kind_of(&old_news).unwrap()];
+        assert_eq!(k.label, "Newspaper article");
+        assert!(k.should_reshape(&old_news));
+        let old_web = fields("web", "periodical", "");
+        let k = &ITEM_KINDS[kind_of(&old_web).unwrap()];
+        assert_eq!(k.label, "Web page");
+        assert!(k.should_reshape(&old_web));
+        assert!(!k.should_reshape(&fields("web", "web", "")));
+        let k = &ITEM_KINDS[kind_of(&fields("blog", "periodical", "")).unwrap()];
+        assert_eq!(k.label, "Blog post");
+        let k = &ITEM_KINDS[kind_of(&fields("conference", "proceedings", "")).unwrap()];
+        assert_eq!(k.label, "Conference paper");
+        let k = &ITEM_KINDS[kind_of(&fields("entry", "reference", "")).unwrap()];
+        assert_eq!(k.label, "Encyclopedia or dictionary entry");
+        // BibTeX's @inproceedings shape is read, not rewritten.
+        let inproc = fields("article", "proceedings", "");
+        assert!(!ITEM_KINDS[kind_of(&inproc).unwrap()].should_reshape(&inproc));
     }
 
     #[test]

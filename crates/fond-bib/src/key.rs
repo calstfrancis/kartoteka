@@ -297,6 +297,26 @@ fn nth_suffix(mut n: usize) -> String {
     String::from_utf8(bytes).expect("ascii only")
 }
 
+/// Why `key` can't be a citation key, or `None` when it can. Keys are cited in Typst as
+/// `@key`, so they're limited to the characters Typst reads as part of one (ASCII letters,
+/// digits, `_`, `-`, `.`), and can't end in `.` or `-`, which Typst reads as punctuation.
+/// They're also filenames, so they can't start with `.` or `-` either.
+pub fn key_problem(key: &str) -> Option<&'static str> {
+    if key.is_empty() {
+        return Some("A citation key can't be empty.");
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Some("Use only letters (a–z), digits, and _ - . in a citation key.");
+    }
+    if key.starts_with(['.', '-']) || key.ends_with(['.', '-']) {
+        return Some("A citation key can't start or end with . or -");
+    }
+    None
+}
+
 /// Assign a free key given the base and the set of already-taken keys. The first claimant
 /// of a base keeps it bare; each later collision gets the next free `b`/`c`/… suffix.
 pub fn assign_key(base: &str, existing: &HashSet<String>) -> String {
@@ -315,6 +335,19 @@ pub fn assign_key(base: &str, existing: &HashSet<String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_problems() {
+        use super::key_problem;
+        assert_eq!(key_problem("berdyaev1937destiny"), None);
+        assert_eq!(key_problem("Smith_2020-faith.v2"), None);
+        assert!(key_problem("").is_some());
+        assert!(key_problem("smith 2020").is_some());
+        assert!(key_problem("бердяев").is_some());
+        assert!(key_problem("smith2020.").is_some());
+        assert!(key_problem("-smith").is_some());
+        assert!(key_problem("a/b").is_some());
+    }
+
     #[test]
     fn non_latin_scripts_are_transliterated_not_dropped() {
         assert_eq!(ascii_fold("Бердяев"), "berdyaev");

@@ -49,6 +49,10 @@ pub enum BibError {
 
     #[error("collection '{slug}': {message}")]
     Collection { slug: String, message: String },
+
+    /// A citation key can't be renamed to the one asked for (taken, or not a valid key).
+    #[error("{message}")]
+    BadKey { message: String },
 }
 
 impl BibError {

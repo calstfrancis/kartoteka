@@ -23,6 +23,7 @@ use crate::{github, secret_store, webdav};
 
 mod add_box;
 mod add_file;
+mod more_fields;
 
 /// A compact, display-ready summary of one entry.
 struct EntrySummary {
@@ -2445,6 +2446,8 @@ fn scrape_url(url: &str) -> ScrapeResult {
         parent_type: &meta.parent_type,
         genre: &meta.genre,
         runtime: &meta.runtime,
+        // Read just now — what Zotero records as "Accessed" for a saved page.
+        accessed: &fond_bib::util::today_iso(),
     });
 
     let pdf = if meta.pdf_url.is_empty() {
@@ -2487,7 +2490,12 @@ fn yaml_quote(s: &str) -> String {
 /// since it isn't building a `serde_yaml_ng::Mapping`.
 fn push_creator_yaml(out: &mut String, creators: &[fond_bib::Creator]) {
     let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
-    for c in creators {
+    // A series editor belongs on a series parent this template doesn't write; the forms that
+    // use it don't offer the role, so this is only a guard against a stray top-level key.
+    for c in creators
+        .iter()
+        .filter(|c| c.role != fond_bib::CreatorRole::SeriesEditor)
+    {
         let key = c.role.role_key();
         // A whole name with a space or comma ("Symeon the New Theologian") written as a bare
         // scalar is re-split into given + family by Hayagriva, so it goes in `{name: …}` form.
@@ -2561,6 +2569,8 @@ struct NewItemFields<'a> {
     genre: &'a str,
     /// Running time, already in the form Hayagriva parses (`54:00`).
     runtime: &'a str,
+    /// When `url` was read (`YYYY-MM-DD`), written as the url's access date.
+    accessed: &'a str,
 }
 
 /// Build a one-entry Hayagriva YAML snippet. The placeholder key is replaced with a
@@ -2594,7 +2604,13 @@ fn build_entry_yaml(f: &NewItemFields) -> String {
         out.push_str(&format!("    location: {}\n", yaml_quote(location)));
     }
     if !f.url.trim().is_empty() {
-        out.push_str(&format!("  url: {}\n", yaml_quote(f.url.trim())));
+        if f.accessed.trim().is_empty() {
+            out.push_str(&format!("  url: {}\n", yaml_quote(f.url.trim())));
+        } else {
+            out.push_str("  url:\n");
+            out.push_str(&format!("    value: {}\n", yaml_quote(f.url.trim())));
+            out.push_str(&format!("    date: {}\n", yaml_quote(f.accessed.trim())));
+        }
     }
     let doi = f.doi.trim();
     let isbn = f.isbn.trim();
@@ -2842,7 +2858,7 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
 
     let kinds = fond_bib::item_kind::ITEM_KINDS;
     let type_labels: Vec<&str> = kinds.iter().map(|k| k.label).collect();
-    let type_drop = gtk4::DropDown::from_strings(&type_labels);
+    let type_drop = searchable_drop_down(&type_labels);
     let title = gtk4::Entry::new();
     let creator_editor = crate::ui::creator_editor::CreatorListEditor::new(&[]);
     let year = gtk4::Entry::builder()
@@ -2869,19 +2885,23 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
     content.append(&labeled("Title", &title));
     content.append(&labeled("Creator(s)", &creator_editor.widget));
     content.append(&labeled("Date", &year));
-    content.append(&labeled("Published in", &container));
+    let container_row = labeled("Published in", &container);
+    content.append(&container_row);
     let interviewer_row = labeled("Interviewer", &interviewer);
     content.append(&interviewer_row);
     let runtime_row = labeled("Running time", &runtime);
     content.append(&runtime_row);
-    // Interviewer for interviews, running time for recordings — hidden otherwise.
+    // Interviewer for interviews, running time for recordings — hidden otherwise; the
+    // container's caption is the kind's ("Journal", "Reporter", …).
     let show_kind_rows = {
         let interviewer_row = interviewer_row.clone();
         let runtime_row = runtime_row.clone();
+        let container_row = container_row.clone();
         move |i: u32| {
             let kind = &kinds[i as usize];
             interviewer_row.set_visible(kind.label == "Interview");
             runtime_row.set_visible(kind.is_media);
+            set_row_caption(&container_row, kind.container_label);
         }
     };
     show_kind_rows(type_drop.selected());
@@ -2935,9 +2955,14 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
             } else {
                 kind.genre.unwrap_or_default().to_string()
             };
+            let title_text = if kind.entry_type == "case" {
+                fond_bib::entry::protect_case_title(title.text().trim())
+            } else {
+                title.text().trim().to_string()
+            };
             let yaml = build_entry_yaml(&NewItemFields {
                 ty: kind.entry_type,
-                title: &title.text(),
+                title: &title_text,
                 creators: creator_editor.creators(),
                 date: &year.text(),
                 container: &container.text(),
@@ -2958,6 +2983,18 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
             };
             match added {
                 Ok(keys) if !keys.is_empty() => {
+                    // A kind written like another (Magazine / Newspaper article) is only
+                    // known from the item type its note records.
+                    if kind.matches == fond_bib::item_kind::Match::Hint {
+                        let s = state.borrow();
+                        if let Some(lib) = s.library.as_ref() {
+                            if let Err(e) =
+                                lib.set_record_value(&keys[0], fond_bib::record::ITEM_TYPE, kind.id)
+                            {
+                                toast(&widgets, &friendly::bib_error(&e));
+                            }
+                        }
+                    }
                     toast(&widgets, &format!("Created {}", keys[0]));
                     reload_current(&state, &widgets);
                     dialog.close();
@@ -8550,7 +8587,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     title_entry.set_has_frame(false);
     title_entry.set_hexpand(true);
     b.append(&title_entry);
-    b.append(&citation_key_row(widgets, &key));
+    b.append(&citation_key_row(state, widgets, &key));
 
     // Type choices: the shared kinds list (`fond_bib::item_kind`), plus the entry's own type
     // appended (with no kind) if no kind covers it, so an exotic type round-trips instead of
@@ -8561,16 +8598,24 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             .iter()
             .map(|k| (k.label.to_string(), Some(k)))
             .collect();
-    let current_choice = match fond_bib::item_kind::kind_of(&current_fields) {
-        Some(i) => i,
-        None if !current_fields.entry_type.is_empty() => {
-            type_choices.push((current_fields.entry_type.clone(), None));
-            type_choices.len() - 1
-        }
-        None => 0,
-    };
+    // Kinds written the same way (a magazine and a newspaper article) are told apart by the
+    // `item-type` the note records (`fond_bib::record`).
+    let current_record: std::collections::BTreeMap<String, String> = note
+        .as_ref()
+        .map(|n| n.frontmatter.record.clone())
+        .unwrap_or_default();
+    let current_hint = current_record.get(fond_bib::record::ITEM_TYPE).cloned();
+    let current_choice =
+        match fond_bib::item_kind::kind_of_hinted(&current_fields, current_hint.as_deref()) {
+            Some(i) => i,
+            None if !current_fields.entry_type.is_empty() => {
+                type_choices.push((current_fields.entry_type.clone(), None));
+                type_choices.len() - 1
+            }
+            None => 0,
+        };
     let type_labels: Vec<&str> = type_choices.iter().map(|(l, _)| l.as_str()).collect();
-    let type_drop = gtk4::DropDown::from_strings(&type_labels);
+    let type_drop = searchable_drop_down(&type_labels);
     type_drop.set_selected(current_choice as u32);
     let kind_at = {
         let type_choices = type_choices.clone();
@@ -8578,8 +8623,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     };
 
     let creator_editor =
-        crate::ui::creator_editor::CreatorListEditor::new(&current_fields.creators);
-    let year_entry = gtk4::Entry::builder().text(&current_fields.year).build();
+        crate::ui::creator_editor::CreatorListEditor::with_series_editor(&current_fields.creators);
+    let year_entry = gtk4::Entry::builder()
+        .text(&current_fields.year)
+        .placeholder_text("Year, or a full date: 1999-05-03")
+        .build();
+    // Series, edition, short titles, original publication, extra identifiers, archive data,
+    // abstract — `more_fields.rs`. Built here so `save_citation` can read it back.
+    let more = more_fields::MoreFields::new(&current_fields, &current_record, labeled);
     let publisher_entry = gtk4::Entry::builder()
         .text(&current_fields.publisher)
         .build();
@@ -8630,11 +8681,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     // while they were still mid-edit. Confirmed live and reported as "the field disappeared."
     let current_fields_cell: Rc<RefCell<fond_bib::entry::EntryFields>> =
         Rc::new(RefCell::new(current_fields.clone()));
+    // The kind the note records, kept current the same way.
+    let current_hint_cell: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(current_hint));
     let save_citation: Rc<dyn Fn()> = {
         let state = state.clone();
         let widgets = widgets.clone();
         let key = key.clone();
         let current_fields_cell = current_fields_cell.clone();
+        let current_hint_cell = current_hint_cell.clone();
         let kind_at = kind_at.clone();
         let type_drop = type_drop.clone();
         let title_entry = title_entry.clone();
@@ -8651,6 +8705,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         let url_entry = url_entry.clone();
         let interviewer_entry = interviewer_entry.clone();
         let runtime_entry = runtime_entry.clone();
+        let more = more.clone();
         Rc::new(move || {
             let current = current_fields_cell.borrow().clone();
             let typed_runtime = runtime_entry.text().trim().to_string();
@@ -8688,26 +8743,67 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 issue: issue_entry.text().trim().to_string(),
                 pages: pages_entry.text().trim().to_string(),
                 url: url_entry.text().trim().to_string(),
+                ..current.clone()
             };
+            more.read_into(&current, &mut edited);
+            // The creator editor lists one person's roles together, so its order can differ
+            // from how they were read while meaning the same thing — not a change.
+            if fond_bib::creator::same_creators(&edited.creators, &current.creators) {
+                edited.creators = current.creators.clone();
+            }
             // A change of kind re-types the entry, its parent (a show must be `audio` for its
             // name to cite) and its default genre; an unchanged one leaves all three alone.
             let kind = kind_at(type_drop.selected());
+            let current_hint = current_hint_cell.borrow().clone();
+            let mut new_hint = current_hint.clone();
             if let Some(kind) = kind {
-                // Kinds written the same way (Sermon / Manuscript) aren't a change.
+                use fond_bib::item_kind::{kind_of_hinted, retype, Match, ITEM_KINDS};
+                let current_kind =
+                    kind_of_hinted(&current, current_hint.as_deref()).map(|i| &ITEM_KINDS[i]);
+                // Kinds written the same way (Magazine / Newspaper article) aren't a change
+                // to the entry — only to the kind the note records.
                 let shape =
                     |k: &fond_bib::item_kind::ItemKind| (k.entry_type, k.parent_type, k.genre);
-                let current_shape = fond_bib::item_kind::kind_of(&current)
-                    .map(|i| shape(&fond_bib::item_kind::ITEM_KINDS[i]));
-                if current_shape != Some(shape(kind)) {
-                    fond_bib::item_kind::retype(&mut edited, kind);
+                if current_kind.map(shape) != Some(shape(kind)) {
+                    retype(&mut edited, kind);
+                } else if kind.should_reshape(&current) && edited != current {
+                    // An older shape that cites badly (a web page whose site name is lost)
+                    // is put right along with the next real edit — never on its own.
+                    retype(&mut edited, kind);
+                }
+                if current_kind.map(|k| k.id) != Some(kind.id) {
+                    new_hint = (kind.matches == Match::Hint).then(|| kind.id.to_string());
                 }
                 if kind.label == "Interview" {
                     edited.genre =
                         fond_bib::item_kind::genre_for_interviewer(&interviewer_entry.text());
                 }
             }
-            if edited == current {
+            if edited == current && new_hint == current_hint {
                 return;
+            }
+            if new_hint != current_hint {
+                let result = {
+                    let s = state.borrow();
+                    s.library.as_ref().map(|lib| {
+                        lib.set_record_value(
+                            &key,
+                            fond_bib::record::ITEM_TYPE,
+                            new_hint.as_deref().unwrap_or(""),
+                        )
+                    })
+                };
+                match result {
+                    Some(Ok(())) => *current_hint_cell.borrow_mut() = new_hint,
+                    Some(Err(e)) => {
+                        toast(&widgets, &friendly::bib_error(&e));
+                        return;
+                    }
+                    None => {}
+                }
+                if edited == current {
+                    return;
+                }
             }
             let result = {
                 let s = state.borrow();
@@ -8716,6 +8812,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             match result {
                 Some(Ok(())) => {
                     rebuild_index_silent(&state);
+                    more.show_values(&edited);
                     *current_fields_cell.borrow_mut() = edited;
                     update_entry_summary_in_place(&state, &widgets, &key);
                 }
@@ -8753,6 +8850,37 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     {
         let save = save_citation.clone();
         creator_editor.connect_changed(move || save());
+    }
+    more.connect_save(save_citation.clone());
+    // The record fields (Rights, Scale, …) live in the note, not the entry: their own save.
+    // The note is reloaded inside `set_record`, so its other frontmatter and `item-type`
+    // survive; only the fields shown here are replaced.
+    {
+        let state = state.clone();
+        let widgets = widgets.clone();
+        let key = key.clone();
+        let more_for_save = more.clone();
+        more.connect_record_save(Rc::new(move || {
+            let result = {
+                let s = state.borrow();
+                s.library.as_ref().map(|lib| {
+                    let current = lib
+                        .load_note(&key)?
+                        .map(|n| n.frontmatter.record)
+                        .unwrap_or_default();
+                    let edited = more_for_save.read_record(&current);
+                    if edited == current {
+                        return Ok(false);
+                    }
+                    lib.set_record(&key, &edited).map(|()| true)
+                })
+            };
+            match result {
+                Some(Ok(_)) => {}
+                Some(Err(e)) => toast(&widgets, &friendly::bib_error(&e)),
+                None => {}
+            }
+        }));
     }
 
     // First present attachment of each format Kartoteka has a built-in reader for. Previously
@@ -9250,7 +9378,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     // The citation key is read-only (derived, not a field to edit) and shown under the title.
     fields.append(&labeled("Type", &type_drop));
     fields.append(&labeled("Creator(s)", &creator_editor.widget));
-    fields.append(&labeled("Year", &year_entry));
+    fields.append(&labeled("Date", &year_entry));
 
     // "Published in" + volume/issue/pages: shown for the kinds of work that sit inside
     // another (articles, chapters, papers, episodes, …) and whenever any of them already has
@@ -9287,8 +9415,11 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         let pages_entry = pages_entry.clone();
         let runtime_entry = runtime_entry.clone();
         let kind_at = kind_at.clone();
+        let more = more.clone();
+        let config = widgets.config.clone();
         Rc::new(move |selected: u32| {
             let kind = kind_at(selected);
+            more.update_visibility(kind, config.borrow().show_all_fields);
             let is_media = kind.is_some_and(|k| k.is_media);
             let has_numbers = [&volume_entry, &issue_entry, &pages_entry]
                 .iter()
@@ -9301,17 +9432,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                     || kind.is_some_and(|k| k.has_container),
             );
             numbers.set_visible(!is_media || has_numbers);
-            container_caption.set_text(if is_media {
-                "Show / series"
-            } else {
-                "Published in"
-            });
+            container_caption.set_text(kind.map_or("Published in", |k| k.container_label));
             interviewer_row.set_visible(kind.is_some_and(|k| k.label == "Interview"));
             runtime_row.set_visible(is_media || !runtime_entry.text().is_empty());
         })
     };
     show_rows_for(type_drop.selected());
     fields.append(&part_rows);
+    fields.append(&more.series.widget);
     {
         let show_rows_for = show_rows_for.clone();
         type_drop.connect_selected_notify(move |d| show_rows_for(d.selected()));
@@ -9322,6 +9450,19 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     fields.append(&labeled("DOI", &doi_entry));
     fields.append(&labeled("ISBN", &isbn_entry));
     fields.append(&labeled("URL", &url_entry));
+    fields.append(&more.widget);
+    fields.append(&more.toggle);
+    {
+        let show_rows_for = show_rows_for.clone();
+        let type_drop = type_drop.clone();
+        let config = widgets.config.clone();
+        more.toggle.connect_clicked(move |_| {
+            let show_all = !config.borrow().show_all_fields;
+            config.borrow_mut().show_all_fields = show_all;
+            config.borrow().save();
+            show_rows_for(type_drop.selected());
+        });
+    }
 
     // Note-derived state: tags/status/rating (editable in place, below), attachments,
     // annotations, prose.
@@ -12185,7 +12326,7 @@ fn clear_box(b: &gtk4::Box) {
 /// The entry's citation key, always on show directly under its title — it is what gets typed
 /// into a Typst document, so it is never tucked away. The key is selectable text, and one
 /// click on the button copies the ready-to-paste `@key`.
-fn citation_key_row(widgets: &Rc<Widgets>, key: &str) -> gtk4::Box {
+fn citation_key_row(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, key: &str) -> gtk4::Box {
     let row = gtk4::Box::new(Orientation::Horizontal, 6);
     let label = gtk4::Label::new(Some(key));
     label.add_css_class("monospace");
@@ -12203,9 +12344,187 @@ fn citation_key_row(widgets: &Rc<Widgets>, key: &str) -> gtk4::Box {
         let key = key.to_string();
         copy.connect_clicked(move |_| copy_citation(&widgets, &key));
     }
+    let edit = gtk4::MenuButton::new();
+    edit.set_icon_name("document-edit-symbolic");
+    edit.add_css_class("flat");
+    edit.set_tooltip_text(Some("Change the citation key"));
+    edit.update_property(&[gtk4::accessible::Property::Label("Change citation key")]);
+    edit.set_popover(Some(&rename_key_popover(state, widgets, key)));
     row.append(&label);
     row.append(&copy);
+    row.append(&edit);
     row
+}
+
+/// The citation key editor: the key, what's wrong with a new one as it's typed, and which of
+/// the projects' Typst documents still cite the old one (they aren't edited).
+fn rename_key_popover(
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<Widgets>,
+    key: &str,
+) -> gtk4::Popover {
+    let popover = gtk4::Popover::new();
+    let content = gtk4::Box::new(Orientation::Vertical, 8);
+    content.set_margin_top(10);
+    content.set_margin_bottom(10);
+    content.set_margin_start(10);
+    content.set_margin_end(10);
+    content.set_width_request(320);
+
+    let heading = gtk4::Label::new(Some("Citation key"));
+    heading.add_css_class("heading");
+    heading.set_xalign(0.0);
+    let entry = gtk4::Entry::builder().text(key).build();
+    entry.add_css_class("monospace");
+    let problem = gtk4::Label::new(None);
+    problem.add_css_class("caption");
+    problem.add_css_class("error");
+    problem.set_xalign(0.0);
+    problem.set_wrap(true);
+    problem.set_visible(false);
+    let note = gtk4::Label::new(Some(&format!(
+        "Typst documents that cite @{key} will need the new key. Notes, relations and \
+         collections are updated for you."
+    )));
+    note.add_css_class("caption");
+    note.add_css_class("dim-label");
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    note.set_max_width_chars(40);
+    let rename = gtk4::Button::with_label("Change key");
+    rename.add_css_class("suggested-action");
+    rename.set_halign(gtk4::Align::End);
+    rename.set_sensitive(false);
+    content.append(&heading);
+    content.append(&entry);
+    content.append(&problem);
+    content.append(&note);
+    content.append(&rename);
+    popover.set_child(Some(&content));
+
+    // Which project documents cite the key, worked out when the popover opens (it reads
+    // every project's documents, so not on every detail-pane rebuild).
+    {
+        let state = state.clone();
+        let note = note.clone();
+        let entry = entry.clone();
+        let key = key.to_string();
+        popover.connect_show(move |_| {
+            entry.grab_focus();
+            let docs = state
+                .borrow()
+                .library
+                .as_ref()
+                .and_then(|lib| lib.documents_citing(&key).ok())
+                .unwrap_or_default();
+            if !docs.is_empty() {
+                let names: Vec<String> = docs
+                    .iter()
+                    .map(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.display().to_string())
+                    })
+                    .collect();
+                let what = if docs.len() == 1 {
+                    "1 project document".to_string()
+                } else {
+                    format!("{} project documents", docs.len())
+                };
+                note.set_text(&format!(
+                    "@{key} is cited in {what} ({}), which won't be changed: update them \
+                     to the new key. Notes, relations and collections are updated for you.",
+                    names.join(", ")
+                ));
+            }
+        });
+    }
+
+    let check: Rc<dyn Fn() -> Option<String>> = {
+        let state = state.clone();
+        let entry = entry.clone();
+        let problem = problem.clone();
+        let rename = rename.clone();
+        let key = key.to_string();
+        Rc::new(move || {
+            let typed = entry.text().trim().to_string();
+            let why = if typed == key {
+                None
+            } else if let Some(p) = fond_bib::key::key_problem(&typed) {
+                Some(p.to_string())
+            } else if state.borrow().key_to_index.contains_key(&typed) {
+                Some(format!("Another entry already has the key “{typed}”."))
+            } else {
+                None
+            };
+            problem.set_visible(why.is_some());
+            problem.set_text(why.as_deref().unwrap_or(""));
+            let ok = why.is_none() && typed != key;
+            rename.set_sensitive(ok);
+            ok.then_some(typed)
+        })
+    };
+    {
+        let check = check.clone();
+        entry.connect_changed(move |_| {
+            check();
+        });
+    }
+
+    let apply: Rc<dyn Fn()> = {
+        let state = state.clone();
+        let widgets = widgets.clone();
+        let popover = popover.clone();
+        let key = key.to_string();
+        Rc::new(move || {
+            let Some(new_key) = check() else {
+                return;
+            };
+            popover.popdown();
+            let result = {
+                let s = state.borrow();
+                s.library.as_ref().map(|lib| lib.rename_key(&key, &new_key))
+            };
+            match result {
+                Some(Ok(())) => {
+                    rebuild_index_silent(&state);
+                    reload_current(&state, &widgets);
+                    select_key(&state, &widgets, &new_key);
+                    toast(&widgets, &format!("Citation key is now {new_key}"));
+                }
+                Some(Err(e)) => toast(
+                    &widgets,
+                    &format!("Couldn't change the key: {}", friendly::bib_error(&e)),
+                ),
+                None => {}
+            }
+        })
+    };
+    {
+        let apply = apply.clone();
+        rename.connect_clicked(move |_| apply());
+    }
+    entry.connect_activate(move |_| apply());
+    popover
+}
+
+/// A dropdown of `labels` with a search box, for lists too long to scan (the kinds of work).
+fn searchable_drop_down(labels: &[&str]) -> gtk4::DropDown {
+    let drop = gtk4::DropDown::from_strings(labels);
+    drop.set_expression(Some(gtk4::PropertyExpression::new(
+        gtk4::StringObject::static_type(),
+        None::<gtk4::Expression>,
+        "string",
+    )));
+    drop.set_enable_search(true);
+    drop
+}
+
+/// Re-caption a row built by `labeled` (its first child is the caption label).
+fn set_row_caption(row: &gtk4::Box, caption: &str) {
+    if let Some(label) = row.first_child().and_downcast::<gtk4::Label>() {
+        label.set_text(caption);
+    }
 }
 
 fn field_row(name: &str, value: &str) -> gtk4::Box {

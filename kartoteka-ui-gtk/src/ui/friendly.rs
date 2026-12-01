@@ -49,6 +49,7 @@ pub fn bib_error(e: &BibError) -> String {
         BibError::Collection { .. } => {
             "That would nest a collection inside itself — pick a different parent.".to_string()
         }
+        BibError::BadKey { message } => message.clone(),
     }
 }
 

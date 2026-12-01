@@ -339,7 +339,7 @@ pub(super) fn show(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: P
     results_scroll.set_visible(false);
 
     let type_labels: Vec<&str> = ITEM_KINDS.iter().map(|k| k.label).collect();
-    let type_drop = gtk4::DropDown::from_strings(&type_labels);
+    let type_drop = super::searchable_drop_down(&type_labels);
     let text = |placeholder: &str| gtk4::Entry::builder().placeholder_text(placeholder).build();
     let title = text("");
     let year = text("e.g. 2026, or 2026-07-31");
@@ -724,6 +724,12 @@ fn submit(ui: &Rc<Ui>) {
             let attached = {
                 let s = ui.state.borrow();
                 let library = s.library.as_ref().expect("library open");
+                // A kind written like another (Magazine / Newspaper article) is only known
+                // from the item type its note records.
+                let kind = ITEM_KINDS.get(ui.type_drop.selected() as usize);
+                if let Some(kind) = kind.filter(|k| k.matches == fond_bib::item_kind::Match::Hint) {
+                    let _ = library.set_record_value(&key, fond_bib::record::ITEM_TYPE, kind.id);
+                }
                 library.store_attachment(&key, &ui.path, ui.file_pages.get())
             };
             match attached {

@@ -43,18 +43,13 @@ pub fn parse_all(text: &str, path: &Path) -> Result<Vec<HEntry>> {
 }
 
 /// Parse a BibLaTeX/BibTeX snippet into entries (keys as written), without adding them.
+/// Hayagriva's conversion is corrected along the way — see
+/// [`crate::import::normalize_bibtex_entry`].
 pub fn parse_bibtex(source: &str) -> Result<Vec<HEntry>> {
-    let library = hayagriva::io::from_biblatex_str(source).map_err(|errors| {
-        let joined = errors
-            .iter()
-            .map(|e| e.to_string())
-            .collect::<Vec<_>>()
-            .join("; ");
-        BibError::Import {
-            message: format!("could not parse BibLaTeX: {joined}"),
-        }
-    })?;
-    Ok(library.iter().cloned().collect())
+    Ok(crate::import::parse_bibtex_normalized(source)?
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect())
 }
 
 fn parse_library(text: &str, path: &Path) -> Result<HLibrary> {
@@ -267,7 +262,9 @@ pub struct EntryFields {
     pub title: String,
     /// The entry's full creator list (authors, editors, translators, …), in display order.
     pub creators: Vec<Creator>,
-    /// Publication year as free text (empty = no date).
+    /// Publication date as free text: a bare year (`1999`) or the full `YYYY-MM-DD` /
+    /// `YYYY-MM` the entry holds (empty = no date). Named `year` for history — it was year-only
+    /// until the fuller field set (`docs/FIELDS-PLAN.md`).
     pub year: String,
     pub publisher: String,
     /// Publication location (e.g. the city of publication, "London") — nested under
@@ -299,15 +296,165 @@ pub struct EntryFields {
     pub genre: String,
     /// Running time (`runtime`, CSL `dimensions`), as Hayagriva writes it (`54:00`, `01:02:03`).
     pub runtime: String,
+
+    // ---- The fuller Zotero/Mendeley field set (`docs/FIELDS-PLAN.md`). Every one is plain
+    // Hayagriva, so all of it reaches citations and Typst. ----
+    /// Short title (`title.short`, CSL `title-short`).
+    pub short_title: String,
+    /// Abbreviated container title — a journal abbreviation (`parent.title.short`, CSL
+    /// `container-title-short`).
+    pub container_short: String,
+    /// Series title: the series parent's `title` (CSL `collection-title`). Where that parent
+    /// sits depends on the type — see [`series_host_is_entry`].
+    pub series: String,
+    /// Number within the series: the series parent's `volume` (CSL `collection-number`).
+    pub series_number: String,
+    pub edition: String,
+    /// Number of volumes (`volume-total`).
+    pub volume_total: String,
+    /// Number of pages (`page-total`).
+    pub page_total: String,
+    /// Chapter number (`chapter`).
+    pub chapter: String,
+    /// Language as a BCP 47 tag (`en`, `de`, `grc`).
+    pub language: String,
+    pub abstract_text: String,
+    /// Zotero's "Extra" — Hayagriva `note` (CSL `note`), which some styles print.
+    pub extra: String,
+    pub archive: String,
+    pub archive_location: String,
+    pub call_number: String,
+    /// Date the URL was accessed (`url.date`), `YYYY-MM-DD`.
+    pub accessed: String,
+    pub issn: String,
+    pub pmid: String,
+    pub pmcid: String,
+    pub arxiv: String,
+    /// Software or dataset version (`serial-number.version`, CSL `version`).
+    pub version: String,
+    /// Report, patent or docket number (`serial-number.serial`, CSL `number`).
+    pub number: String,
+    /// Issuing body / authority / court (`organization`, CSL `authority`).
+    pub organization: String,
+    /// Original publication (Mendeley's "Original publication", Zotero's "Original Date"):
+    /// the entry's `type: original` parent (CSL `original-*`).
+    pub original_date: String,
+    pub original_title: String,
+    pub original_publisher: String,
+    pub original_location: String,
+}
+
+/// Entry types whose series is a parent of **the entry itself** (Hayagriva's
+/// `Entry::get_collection`: a parent of the same type, or an `anthology`). For every other type
+/// the series belongs to the container ("In *Big Anthology*. Studies in Things 7.").
+const SELF_SERIES_TYPES: &[&str] = &[
+    "anthology",
+    "newspaper",
+    "performance",
+    "periodical",
+    "proceedings",
+    "book",
+    "reference",
+    "exhibition",
+];
+
+/// Whether an entry of this (lowercased) type carries its series directly, rather than on its
+/// container. See [`SELF_SERIES_TYPES`].
+pub fn series_host_is_entry(entry_type: &str) -> bool {
+    SELF_SERIES_TYPES.contains(&entry_type)
+}
+
+/// Whether an entry of this type can have a series that citation styles will actually find:
+/// either it carries one itself, or its container (typed `container_type`) does.
+pub fn supports_series(entry_type: &str, container_type: &str) -> bool {
+    series_host_is_entry(entry_type) || series_host_is_entry(container_type)
+}
+
+/// Which of an entry's parents plays which part, by index into its parent list.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ParentSlots {
+    /// The work this one is published in (journal, book, show).
+    container: Option<usize>,
+    /// The series, when the entry carries it directly (see [`SELF_SERIES_TYPES`]).
+    series: Option<usize>,
+    /// The `type: original` parent — the original publication.
+    original: Option<usize>,
+}
+
+/// Assign roles to an entry's parents from their (lowercased) types. Shared by the read side
+/// (over Hayagriva entries) and the write side (over raw YAML) so the two never disagree.
+fn parent_slots(entry_type: &str, parent_types: &[String]) -> ParentSlots {
+    let original = parent_types.iter().position(|t| t == "original");
+    let series = series_host_is_entry(entry_type)
+        .then(|| {
+            parent_types
+                .iter()
+                .enumerate()
+                .position(|(i, t)| Some(i) != original && (t == entry_type || t == "anthology"))
+        })
+        .flatten();
+    let container = (0..parent_types.len()).find(|i| Some(*i) != original && Some(*i) != series);
+    ParentSlots {
+        container,
+        series,
+        original,
+    }
+}
+
+fn type_name(entry: &HEntry) -> String {
+    format!("{:?}", entry.entry_type()).to_lowercase()
+}
+
+fn slots_of(entry: &HEntry) -> ParentSlots {
+    let types: Vec<String> = entry.parents().iter().map(type_name).collect();
+    parent_slots(&type_name(entry), &types)
+}
+
+/// The entry's container parent (journal, book, show), if any.
+fn container_of(entry: &HEntry) -> Option<&HEntry> {
+    slots_of(entry).container.map(|i| &entry.parents()[i])
+}
+
+/// The entry's series parent, wherever it lives: on the entry for a book/anthology/…, else on
+/// its container.
+fn series_of(entry: &HEntry) -> Option<&HEntry> {
+    if series_host_is_entry(&type_name(entry)) {
+        return slots_of(entry).series.map(|i| &entry.parents()[i]);
+    }
+    let container = container_of(entry)?;
+    if !series_host_is_entry(&type_name(container)) {
+        return None;
+    }
+    slots_of(container).series.map(|i| &container.parents()[i])
+}
+
+fn original_of(entry: &HEntry) -> Option<&HEntry> {
+    slots_of(entry).original.map(|i| &entry.parents()[i])
+}
+
+fn short_of(f: Option<&hayagriva::types::FormatString>) -> String {
+    f.and_then(|f| f.short.as_ref())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// A date as typed in the editor: a bare year (`1937`, no zero-padding) when that's all there
+/// is, else Hayagriva's own `YYYY-MM[-DD]`.
+fn date_text(d: &hayagriva::types::Date) -> String {
+    if d.month.is_none() && !d.approximate {
+        d.year.to_string()
+    } else {
+        d.to_string()
+    }
 }
 
 /// Read the editable fields out of an entry, for populating the structured editor.
 pub fn read_fields(entry: &HEntry) -> EntryFields {
-    EntryFields {
+    let mut fields = EntryFields {
         entry_type: format!("{:?}", entry.entry_type()).to_lowercase(),
         title: title_string(entry).unwrap_or_default(),
         creators: creator::parse_creators(entry),
-        year: entry.date().map(|d| d.year.to_string()).unwrap_or_default(),
+        year: entry.date().map(date_text).unwrap_or_default(),
         publisher: entry
             .publisher()
             .and_then(|p| p.name())
@@ -332,19 +479,19 @@ pub fn read_fields(entry: &HEntry) -> EntryFields {
             .unwrap_or_default(),
         doi: entry.doi().unwrap_or_default().to_string(),
         isbn: entry.isbn().unwrap_or_default().to_string(),
-        container: entry
-            .parents()
-            .first()
+        container: container_of(entry)
             .and_then(title_string)
             .unwrap_or_default(),
+        // Entry, else its container — never the series parent, whose `volume` is the
+        // series number.
         volume: entry
             .volume()
-            .or_else(|| entry.parents().iter().find_map(|p| p.volume()))
+            .or_else(|| container_of(entry).and_then(|p| p.volume()))
             .map(|v| v.to_string())
             .unwrap_or_default(),
         issue: entry
             .issue()
-            .or_else(|| entry.parents().iter().find_map(|p| p.issue()))
+            .or_else(|| container_of(entry).and_then(|p| p.issue()))
             .map(|v| v.to_string())
             .unwrap_or_default(),
         pages: entry
@@ -352,17 +499,113 @@ pub fn read_fields(entry: &HEntry) -> EntryFields {
             .map(|r| r.to_string())
             .unwrap_or_default(),
         url: entry.url().map(|u| u.to_string()).unwrap_or_default(),
-        parent_type: entry
-            .parents()
-            .first()
-            .map(|p| format!("{:?}", p.entry_type()).to_lowercase())
-            .unwrap_or_default(),
+        parent_type: container_of(entry).map(type_name).unwrap_or_default(),
         genre: entry
             .genre()
             .map(|g| g.value.to_string())
             .unwrap_or_default(),
         runtime: entry.runtime().map(|r| r.to_string()).unwrap_or_default(),
+        short_title: short_of(entry.title()),
+        container_short: short_of(container_of(entry).and_then(|c| c.title())),
+        series: series_of(entry).and_then(title_string).unwrap_or_default(),
+        series_number: series_of(entry)
+            .and_then(|s| s.volume())
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        edition: entry
+            .edition()
+            .or_else(|| container_of(entry).and_then(|c| c.edition()))
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        volume_total: entry
+            .volume_total()
+            .or_else(|| container_of(entry).and_then(|c| c.volume_total()))
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        page_total: entry
+            .page_total()
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        chapter: entry.chapter().map(|v| v.to_string()).unwrap_or_default(),
+        language: entry
+            .language()
+            .or_else(|| container_of(entry).and_then(|c| c.language()))
+            .map(|l| l.to_string())
+            .unwrap_or_default(),
+        abstract_text: entry
+            .abstract_()
+            .map(|f| f.value.to_string())
+            .unwrap_or_default(),
+        extra: entry
+            .note()
+            .map(|f| f.value.to_string())
+            .unwrap_or_default(),
+        archive: entry
+            .archive()
+            .map(|f| f.value.to_string())
+            .unwrap_or_default(),
+        archive_location: entry
+            .archive_location()
+            .map(|f| f.value.to_string())
+            .unwrap_or_default(),
+        call_number: entry
+            .call_number()
+            .map(|f| f.value.to_string())
+            .unwrap_or_default(),
+        accessed: entry
+            .url()
+            .and_then(|u| u.visit_date.as_ref())
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
+        issn: serial(entry, "issn"),
+        pmid: serial(entry, "pmid"),
+        pmcid: serial(entry, "pmcid"),
+        arxiv: serial(entry, "arxiv"),
+        version: serial(entry, "version"),
+        number: serial(entry, "serial"),
+        organization: entry
+            .organization()
+            .map(|f| f.value.to_string())
+            .unwrap_or_default(),
+        original_date: original_of(entry)
+            .and_then(|o| o.date())
+            .map(date_text)
+            .unwrap_or_default(),
+        original_title: original_of(entry)
+            .and_then(title_string)
+            .unwrap_or_default(),
+        original_publisher: original_of(entry)
+            .and_then(|o| o.publisher())
+            .and_then(|p| p.name())
+            .map(|n| n.value.to_string())
+            .unwrap_or_default(),
+        original_location: original_of(entry)
+            .and_then(|o| o.publisher())
+            .and_then(|p| p.location())
+            .map(|l| l.value.to_string())
+            .unwrap_or_default(),
+    };
+    // Series editors live on the series parent, not the entry (`CreatorRole::SeriesEditor`).
+    if let Some(series) = series_of(entry) {
+        fields.creators.extend(
+            series
+                .editors()
+                .unwrap_or_default()
+                .iter()
+                .map(|p| Creator::from_person(CreatorRole::SeriesEditor, p)),
+        );
     }
+    fields
+}
+
+/// One `serial-number` key's value, or empty. Hayagriva keeps every identifier there (DOI,
+/// ISBN, ISSN, PMID, …), under any key.
+fn serial(entry: &HEntry, key: &str) -> String {
+    entry
+        .serial_number()
+        .and_then(|s| s.0.get(key))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Apply the structured editor's `edited` fields onto an entry's canonical `original_yaml`,
@@ -400,9 +643,16 @@ pub fn apply_fields_to_yaml(
         inner.insert(key_of("type"), key_of(edited.entry_type.trim()));
     }
 
-    // Simple scalar-or-remove fields.
-    if edited.title != current.title {
-        set_or_remove(inner, "title", edited.title.trim());
+    // title, with its short form (`{value, short}` when there is one). A legal case's
+    // " v. " is written `{v.}` so title-casing styles don't print "Doe V. Roe".
+    let becomes_case = edited.entry_type == "case" && current.entry_type != "case";
+    if edited.title != current.title || edited.short_title != current.short_title || becomes_case {
+        let title = if edited.entry_type == "case" {
+            protect_case_title(edited.title.trim())
+        } else {
+            edited.title.trim().to_string()
+        };
+        set_format_string(inner, "title", &title, edited.short_title.trim());
     }
     // publisher/location share one YAML key: a plain string when there's no location (just
     // `publisher: Name`), or a `{name, location}` mapping when there is — matching
@@ -442,7 +692,8 @@ pub fn apply_fields_to_yaml(
     }
 
     // creators — author / editor / affiliated YAML fields, each removed if it ends up empty.
-    if edited.creators != current.creators {
+    // Series editors are written with the series below, not here.
+    if !creator::same_creators(&edited.creators, &current.creators) {
         write_creators_into(inner, &edited.creators)?;
     }
 
@@ -460,17 +711,26 @@ pub fn apply_fields_to_yaml(
 
     // doi / isbn live under `serial-number`. Mutate that sub-map in place, preserving any
     // other serial numbers, and drop it entirely if it ends up empty.
-    if edited.doi != current.doi || edited.isbn != current.isbn {
+    let serials = [
+        ("doi", &current.doi, &edited.doi),
+        ("isbn", &current.isbn, &edited.isbn),
+        ("issn", &current.issn, &edited.issn),
+        ("pmid", &current.pmid, &edited.pmid),
+        ("pmcid", &current.pmcid, &edited.pmcid),
+        ("arxiv", &current.arxiv, &edited.arxiv),
+        ("version", &current.version, &edited.version),
+        ("serial", &current.number, &edited.number),
+    ];
+    if serials.iter().any(|(_, was, now)| was != now) {
         let sn_key = key_of("serial-number");
         let mut sn = match inner.remove(&sn_key) {
             Some(Value::Mapping(m)) => m,
             _ => serde_yaml_ng::Mapping::new(),
         };
-        if edited.doi != current.doi {
-            set_or_remove(&mut sn, "doi", edited.doi.trim());
-        }
-        if edited.isbn != current.isbn {
-            set_or_remove(&mut sn, "isbn", edited.isbn.trim());
+        for (field, was, now) in serials {
+            if was != now {
+                set_or_remove(&mut sn, field, now.trim());
+            }
         }
         if !sn.is_empty() {
             inner.insert(sn_key, Value::Mapping(sn));
@@ -482,13 +742,26 @@ pub fn apply_fields_to_yaml(
     if edited.pages != current.pages {
         set_or_remove(inner, "page-range", edited.pages.trim());
     }
-    if edited.url != current.url {
+    // url + its access date: a bare string, or `{value, date}` when accessed is set. The
+    // editor reads the existing date into `accessed`, so an unchanged date is rewritten as is.
+    if edited.url != current.url || edited.accessed != current.accessed {
         let url = edited.url.trim();
-        match inner.get_mut(key_of("url")) {
-            Some(Value::Mapping(m)) if !url.is_empty() => {
-                m.insert(key_of("value"), key_of(url));
+        let accessed = edited.accessed.trim();
+        if url.is_empty() {
+            if !accessed.is_empty() {
+                return Err(BibError::Yaml {
+                    path: Path::new("<entry>").to_path_buf(),
+                    message: "an access date needs a URL to go with it".to_string(),
+                });
             }
-            _ => set_or_remove(inner, "url", url),
+            inner.remove(key_of("url"));
+        } else if accessed.is_empty() {
+            inner.insert(key_of("url"), key_of(url));
+        } else {
+            let mut m = serde_yaml_ng::Mapping::new();
+            m.insert(key_of("value"), key_of(url));
+            m.insert(key_of("date"), key_of(accessed));
+            inner.insert(key_of("url"), Value::Mapping(m));
         }
     }
 
@@ -498,6 +771,9 @@ pub fn apply_fields_to_yaml(
     for (field, was, now) in [
         ("volume", &current.volume, &edited.volume),
         ("issue", &current.issue, &edited.issue),
+        ("edition", &current.edition, &edited.edition),
+        ("volume-total", &current.volume_total, &edited.volume_total),
+        ("language", &current.language, &edited.language),
     ] {
         if was != now {
             set_scalar_where_it_lives(inner, field, now.trim());
@@ -528,7 +804,7 @@ pub fn apply_fields_to_yaml(
     // parent type — re-typing an existing parent (a podcast episode's show must be `audio`
     // for its name to appear in citations; see `crate::item_kind`).
     if edited.parent_type != current.parent_type && !edited.parent_type.trim().is_empty() {
-        if let Some(parent) = first_parent_mut(inner) {
+        if let Some(parent) = container_mut(inner) {
             parent.insert(key_of("type"), key_of(edited.parent_type.trim()));
         }
     }
@@ -536,7 +812,7 @@ pub fn apply_fields_to_yaml(
     // container — the first parent's title. A parent is created when there is none, typed by
     // what the entry is (a journal for an article, a book for a chapter, a show for an
     // episode, …).
-    if edited.container != current.container {
+    if edited.container != current.container || edited.container_short != current.container_short {
         let container = edited.container.trim();
         let parent_type = if edited.parent_type.trim().is_empty() {
             default_parent_type(
@@ -549,7 +825,67 @@ pub fn apply_fields_to_yaml(
         } else {
             edited.parent_type.trim().to_string()
         };
-        set_container_title(inner, container, &parent_type);
+        set_container_title(
+            inner,
+            container,
+            edited.container_short.trim(),
+            &parent_type,
+        );
+    }
+
+    // Plain entry-level fields: numbers stay YAML numbers, the rest are strings.
+    for (field, was, now) in [
+        ("page-total", &current.page_total, &edited.page_total),
+        ("chapter", &current.chapter, &edited.chapter),
+    ] {
+        if was != now {
+            set_number_or_string(inner, field, now.trim());
+        }
+    }
+    for (field, was, now) in [
+        ("abstract", &current.abstract_text, &edited.abstract_text),
+        ("note", &current.extra, &edited.extra),
+        ("archive", &current.archive, &edited.archive),
+        (
+            "archive-location",
+            &current.archive_location,
+            &edited.archive_location,
+        ),
+        ("call-number", &current.call_number, &edited.call_number),
+        ("organization", &current.organization, &edited.organization),
+    ] {
+        if was != now {
+            set_or_remove(inner, field, now.trim());
+        }
+    }
+
+    // Series (title, number, editors) — on the entry's own series parent, or its container's.
+    let series_editors = |cs: &[Creator]| -> Vec<hayagriva::types::Person> {
+        cs.iter()
+            .filter(|c| c.role == CreatorRole::SeriesEditor)
+            .map(Creator::to_person)
+            .collect()
+    };
+    let editors_now = series_editors(&edited.creators);
+    if edited.series != current.series
+        || edited.series_number != current.series_number
+        || editors_now != series_editors(&current.creators)
+    {
+        write_series(
+            inner,
+            edited.series.trim(),
+            edited.series_number.trim(),
+            &editors_now,
+        )?;
+    }
+
+    // Original publication — the `type: original` parent.
+    if edited.original_date != current.original_date
+        || edited.original_title != current.original_title
+        || edited.original_publisher != current.original_publisher
+        || edited.original_location != current.original_location
+    {
+        write_original(inner, edited);
     }
 
     serde_yaml_ng::to_string(&doc).map_err(|e| BibError::Yaml {
@@ -568,51 +904,137 @@ fn default_parent_type(entry_type: &str) -> &'static str {
         .unwrap_or("periodical")
 }
 
-/// The mapping of an entry's first `parent:`, whether written as a mapping or as a list of
-/// mappings.
-fn first_parent_mut(entry: &mut serde_yaml_ng::Mapping) -> Option<&mut serde_yaml_ng::Mapping> {
+fn yaml_type(m: &serde_yaml_ng::Mapping) -> String {
+    m.get(serde_yaml_ng::Value::String("type".to_string()))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// The (lowercased) types of an entry mapping's parents, whether `parent:` is one mapping or a
+/// list of them.
+fn yaml_parent_types(entry: &serde_yaml_ng::Mapping) -> Vec<String> {
+    use serde_yaml_ng::Value;
+    match entry.get(Value::String("parent".to_string())) {
+        Some(Value::Mapping(m)) => vec![yaml_type(m)],
+        Some(Value::Sequence(seq)) => seq
+            .iter()
+            .map(|v| v.as_mapping().map(yaml_type).unwrap_or_default())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn yaml_slots(entry: &serde_yaml_ng::Mapping) -> ParentSlots {
+    parent_slots(&yaml_type(entry), &yaml_parent_types(entry))
+}
+
+fn parent_at_mut(
+    entry: &mut serde_yaml_ng::Mapping,
+    i: usize,
+) -> Option<&mut serde_yaml_ng::Mapping> {
     match entry.get_mut(serde_yaml_ng::Value::String("parent".to_string()))? {
-        serde_yaml_ng::Value::Mapping(m) => Some(m),
-        serde_yaml_ng::Value::Sequence(seq) => seq.first_mut()?.as_mapping_mut(),
+        serde_yaml_ng::Value::Mapping(m) if i == 0 => Some(m),
+        serde_yaml_ng::Value::Sequence(seq) => seq.get_mut(i)?.as_mapping_mut(),
         _ => None,
     }
 }
 
-/// Set a scalar field where it already lives: on the entry if it has the key, else on the
-/// first parent that has it, else (new value) on the entry. An empty `value` removes it from
+/// Add a parent, keeping any existing ones (a single `parent:` mapping becomes a list).
+/// Returns its index.
+fn push_parent(entry: &mut serde_yaml_ng::Mapping, parent: serde_yaml_ng::Mapping) -> usize {
+    use serde_yaml_ng::Value;
+    let key = Value::String("parent".to_string());
+    let mut list = match entry.remove(&key) {
+        Some(Value::Mapping(m)) => vec![Value::Mapping(m)],
+        Some(Value::Sequence(seq)) => seq,
+        _ => Vec::new(),
+    };
+    list.push(Value::Mapping(parent));
+    let index = list.len() - 1;
+    entry.insert(
+        key,
+        if list.len() == 1 {
+            list.pop().expect("one item")
+        } else {
+            Value::Sequence(list)
+        },
+    );
+    index
+}
+
+fn remove_parent(entry: &mut serde_yaml_ng::Mapping, i: usize) {
+    use serde_yaml_ng::Value;
+    let key = Value::String("parent".to_string());
+    match entry.remove(&key) {
+        Some(Value::Sequence(mut seq)) => {
+            if i < seq.len() {
+                seq.remove(i);
+            }
+            match seq.len() {
+                0 => {}
+                1 => {
+                    entry.insert(key, seq.pop().expect("one item"));
+                }
+                _ => {
+                    entry.insert(key, Value::Sequence(seq));
+                }
+            }
+        }
+        Some(Value::Mapping(m)) if i != 0 => {
+            entry.insert(key, Value::Mapping(m));
+        }
+        _ => {}
+    }
+}
+
+/// A parent with nothing left in it but its `type` carries no information.
+fn is_bare(parent: &serde_yaml_ng::Mapping) -> bool {
+    parent.keys().all(|k| k.as_str() == Some("type"))
+}
+
+/// The mapping of the entry's container parent (journal, book, show), if it has one.
+fn container_mut(entry: &mut serde_yaml_ng::Mapping) -> Option<&mut serde_yaml_ng::Mapping> {
+    let i = yaml_slots(entry).container?;
+    parent_at_mut(entry, i)
+}
+
+/// Set a scalar field where it already lives: on the entry if it has the key, else on its
+/// container if that has it, else (new value) on the entry. An empty `value` removes it from
 /// both places, so a cleared field really is cleared.
 fn set_scalar_where_it_lives(entry: &mut serde_yaml_ng::Mapping, field: &str, value: &str) {
     use serde_yaml_ng::Value;
     let key = Value::String(field.to_string());
-    // YAML numbers stay numbers (`volume: 7`), matching hand-written Hayagriva.
-    let scalar = || match value.parse::<i64>() {
-        Ok(n) => Value::Number(n.into()),
-        Err(_) => Value::String(value.to_string()),
-    };
     if value.is_empty() {
         entry.remove(&key);
-        if let Some(parent) = first_parent_mut(entry) {
+        if let Some(parent) = container_mut(entry) {
             parent.remove(&key);
         }
     } else if entry.contains_key(&key) {
-        entry.insert(key, scalar());
-    } else if let Some(parent) = first_parent_mut(entry).filter(|p| p.contains_key(&key)) {
-        parent.insert(key, scalar());
+        set_number_or_string(entry, field, value);
+    } else if let Some(parent) = container_mut(entry).filter(|p| p.contains_key(&key)) {
+        set_number_or_string(parent, field, value);
     } else {
-        entry.insert(key, scalar());
+        set_number_or_string(entry, field, value);
     }
 }
 
-/// Set the first parent's `title`, creating the parent when the entry has none. An empty
-/// `title` removes it (and the parent too, when that leaves it with nothing but its type).
-fn set_container_title(entry: &mut serde_yaml_ng::Mapping, title: &str, parent_type: &str) {
+/// Set the container's `title` (and its short form), creating the container when the entry
+/// has none. An empty `title` removes it (and the container too, when that leaves it with
+/// nothing but its type).
+fn set_container_title(
+    entry: &mut serde_yaml_ng::Mapping,
+    title: &str,
+    short: &str,
+    parent_type: &str,
+) {
     use serde_yaml_ng::Value;
-    let key = |s: &str| Value::String(s.to_string());
-    if let Some(parent) = first_parent_mut(entry) {
-        if title.is_empty() {
-            parent.remove(key("title"));
-        } else {
-            parent.insert(key("title"), key(title));
+    if let Some(i) = yaml_slots(entry).container {
+        if let Some(parent) = parent_at_mut(entry, i) {
+            set_format_string(parent, "title", title, short);
+            if is_bare(parent) {
+                remove_parent(entry, i);
+            }
         }
         return;
     }
@@ -620,9 +1042,182 @@ fn set_container_title(entry: &mut serde_yaml_ng::Mapping, title: &str, parent_t
         return;
     }
     let mut parent = serde_yaml_ng::Mapping::new();
-    parent.insert(key("type"), key(parent_type));
-    parent.insert(key("title"), key(title));
-    entry.insert(key("parent"), Value::Mapping(parent));
+    parent.insert(
+        Value::String("type".to_string()),
+        Value::String(parent_type.to_string()),
+    );
+    set_format_string(&mut parent, "title", title, short);
+    push_parent(entry, parent);
+}
+
+/// Write the series title/number/editors. A book (and the other [`SELF_SERIES_TYPES`]) holds
+/// its series as a parent of its own; a chapter, article or paper holds it on its container,
+/// which is created (untitled) if need be. New series parents are typed `anthology` — a
+/// `book`-typed one is also how Hayagriva spells a multi-volume set, and a book with its own
+/// `volume:` under one renders "Vol. 3, pt. 3" in Chicago (see `docs/FIELDS-PLAN.md`).
+fn write_series(
+    entry: &mut serde_yaml_ng::Mapping,
+    title: &str,
+    number: &str,
+    editors: &[hayagriva::types::Person],
+) -> Result<()> {
+    use serde_yaml_ng::Value;
+    let key = |s: &str| Value::String(s.to_string());
+    let empty = title.is_empty() && number.is_empty() && editors.is_empty();
+    let entry_type = yaml_type(entry);
+
+    let host: &mut serde_yaml_ng::Mapping = if series_host_is_entry(&entry_type) {
+        entry
+    } else {
+        let index = match yaml_slots(entry).container {
+            Some(i) => i,
+            None if empty => return Ok(()),
+            None => {
+                let mut parent = serde_yaml_ng::Mapping::new();
+                parent.insert(key("type"), key(default_parent_type(&entry_type)));
+                push_parent(entry, parent)
+            }
+        };
+        let container = parent_at_mut(entry, index).expect("container index is valid");
+        if !series_host_is_entry(&yaml_type(container)) {
+            if empty {
+                return Ok(());
+            }
+            return Err(BibError::Yaml {
+                path: Path::new("<entry>").to_path_buf(),
+                message: "this kind of item can't carry a series that citation styles will \
+                          find"
+                    .to_string(),
+            });
+        }
+        container
+    };
+
+    let index = match yaml_slots(host).series {
+        Some(i) => i,
+        None if empty => return Ok(()),
+        None => {
+            let mut parent = serde_yaml_ng::Mapping::new();
+            parent.insert(key("type"), key("anthology"));
+            push_parent(host, parent)
+        }
+    };
+    let series = parent_at_mut(host, index).expect("series index is valid");
+    // A `book`-typed series (BibTeX's) is also what Hayagriva calls a multi-volume set; as an
+    // `anthology` it can't be misread as one (see `docs/FIELDS-PLAN.md`, D2).
+    if yaml_type(series) == "book" {
+        series.insert(key("type"), key("anthology"));
+    }
+    // The series' own short title can't be edited here, so keep it if the title is unchanged
+    // apart from that.
+    let existing_short = match series.get(key("title")) {
+        Some(Value::Mapping(m)) => m
+            .get(key("short"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        _ => String::new(),
+    };
+    set_format_string(series, "title", title, &existing_short);
+    set_number_or_string(series, "volume", number);
+    if editors.is_empty() {
+        series.remove(key("editor"));
+    } else {
+        let values = editors
+            .iter()
+            .map(person_value)
+            .collect::<Result<Vec<_>>>()?;
+        series.insert(key("editor"), Value::Sequence(values));
+    }
+    if is_bare(series) {
+        remove_parent(host, index);
+    }
+    Ok(())
+}
+
+/// Write the original-publication fields into the entry's `type: original` parent, creating
+/// it when needed and removing it once it's empty.
+fn write_original(entry: &mut serde_yaml_ng::Mapping, edited: &EntryFields) {
+    use serde_yaml_ng::Value;
+    let key = |s: &str| Value::String(s.to_string());
+    let date = edited.original_date.trim();
+    let title = edited.original_title.trim();
+    let publisher = edited.original_publisher.trim();
+    let location = edited.original_location.trim();
+    let empty = [date, title, publisher, location]
+        .iter()
+        .all(|s| s.is_empty());
+    let index = match yaml_slots(entry).original {
+        Some(i) => i,
+        None if empty => return,
+        None => {
+            let mut parent = serde_yaml_ng::Mapping::new();
+            parent.insert(key("type"), key("original"));
+            push_parent(entry, parent)
+        }
+    };
+    let original = parent_at_mut(entry, index).expect("original index is valid");
+    set_number_or_string(original, "date", date);
+    set_or_remove(original, "title", title);
+    if publisher.is_empty() && location.is_empty() {
+        original.remove(key("publisher"));
+    } else {
+        let mut p = serde_yaml_ng::Mapping::new();
+        if !publisher.is_empty() {
+            p.insert(key("name"), key(publisher));
+        }
+        if !location.is_empty() {
+            p.insert(key("location"), key(location));
+        }
+        original.insert(key("publisher"), Value::Mapping(p));
+    }
+    if is_bare(original) {
+        remove_parent(entry, index);
+    }
+}
+
+/// A Hayagriva formattable string: a bare scalar, or `{value, short}` when there's a short
+/// form. An empty `value` removes the key (a short form alone means nothing).
+fn set_format_string(map: &mut serde_yaml_ng::Mapping, key: &str, value: &str, short: &str) {
+    use serde_yaml_ng::Value;
+    let k = Value::String(key.to_string());
+    if value.is_empty() {
+        map.remove(&k);
+    } else if short.is_empty() {
+        map.insert(k, Value::String(value.to_string()));
+    } else {
+        let mut m = serde_yaml_ng::Mapping::new();
+        m.insert(
+            Value::String("value".to_string()),
+            Value::String(value.to_string()),
+        );
+        m.insert(
+            Value::String("short".to_string()),
+            Value::String(short.to_string()),
+        );
+        map.insert(k, Value::Mapping(m));
+    }
+}
+
+/// A case name with its " v. " kept lowercase through title-casing (Hayagriva's `{…}`).
+pub fn protect_case_title(title: &str) -> String {
+    title
+        .replace(" v. ", " {v.} ")
+        .replace(" {{v.}} ", " {v.} ")
+}
+
+/// Set `map[key]` to an integer when `value` is one (`volume: 7`, matching hand-written
+/// Hayagriva), else the string; remove it when empty.
+fn set_number_or_string(map: &mut serde_yaml_ng::Mapping, key: &str, value: &str) {
+    use serde_yaml_ng::Value;
+    let k = Value::String(key.to_string());
+    if value.is_empty() {
+        map.remove(&k);
+    } else if let Ok(n) = value.parse::<i64>() {
+        map.insert(k, Value::Number(n.into()));
+    } else {
+        map.insert(k, Value::String(value.to_string()));
+    }
 }
 
 /// Set `map[key] = value` (as a string) when non-empty, else remove the key.
@@ -633,6 +1228,39 @@ fn set_or_remove(map: &mut serde_yaml_ng::Mapping, key: &str, value: &str) {
     } else {
         map.insert(k, serde_yaml_ng::Value::String(value.to_string()));
     }
+}
+
+fn to_value<T: serde::Serialize>(v: &T) -> Result<serde_yaml_ng::Value> {
+    serde_yaml_ng::to_value(v).map_err(|e| BibError::Yaml {
+        path: Path::new("<entry>").to_path_buf(),
+        message: e.to_string(),
+    })
+}
+
+// A family-only name with a space or comma in it ("Symeon the New Theologian", an
+// organization) must be written in Hayagriva's `{name: …}` map form: as a bare scalar it
+// is re-split into given + family on the next read ("Symeon the" / "New Theologian"), and
+// citations then print only "New Theologian".
+pub(crate) fn person_value(p: &hayagriva::types::Person) -> Result<serde_yaml_ng::Value> {
+    let whole_name = p.given_name.is_none()
+        && p.alias.is_none()
+        && p.prefix.is_none()
+        && p.name.contains(|c: char| c.is_whitespace() || c == ',');
+    if !whole_name {
+        return to_value(p);
+    }
+    let mut m = serde_yaml_ng::Mapping::new();
+    m.insert(
+        serde_yaml_ng::Value::String("name".into()),
+        serde_yaml_ng::Value::String(p.name.clone()),
+    );
+    if let Some(suffix) = &p.suffix {
+        m.insert(
+            serde_yaml_ng::Value::String("suffix".into()),
+            serde_yaml_ng::Value::String(suffix.clone()),
+        );
+    }
+    Ok(serde_yaml_ng::Value::Mapping(m))
 }
 
 /// Write `creators` into `map`'s `author`/`editor`/`affiliated` keys (via
@@ -646,13 +1274,6 @@ pub(crate) fn write_creators_into(
 ) -> Result<()> {
     use serde_yaml_ng::Value;
 
-    fn to_value<T: serde::Serialize>(v: &T) -> Result<Value> {
-        serde_yaml_ng::to_value(v).map_err(|e| BibError::Yaml {
-            path: Path::new("<entry>").to_path_buf(),
-            message: e.to_string(),
-        })
-    }
-
     fn set_seq(map: &mut serde_yaml_ng::Mapping, key: &str, items: Vec<Value>) {
         let k = Value::String(key.to_string());
         if items.is_empty() {
@@ -660,29 +1281,6 @@ pub(crate) fn write_creators_into(
         } else {
             map.insert(k, Value::Sequence(items));
         }
-    }
-
-    // A family-only name with a space or comma in it ("Symeon the New Theologian", an
-    // organization) must be written in Hayagriva's `{name: …}` map form: as a bare scalar it
-    // is re-split into given + family on the next read ("Symeon the" / "New Theologian"), and
-    // citations then print only "New Theologian".
-    fn person_value(p: &hayagriva::types::Person) -> Result<Value> {
-        let whole_name = p.given_name.is_none()
-            && p.alias.is_none()
-            && p.prefix.is_none()
-            && p.name.contains(|c: char| c.is_whitespace() || c == ',');
-        if !whole_name {
-            return to_value(p);
-        }
-        let mut m = serde_yaml_ng::Mapping::new();
-        m.insert(Value::String("name".into()), Value::String(p.name.clone()));
-        if let Some(suffix) = &p.suffix {
-            m.insert(
-                Value::String("suffix".into()),
-                Value::String(suffix.clone()),
-            );
-        }
-        Ok(Value::Mapping(m))
     }
 
     let (authors, editors, affiliated) = creator::write_creators(creators);
@@ -871,10 +1469,266 @@ mod field_tests {
         assert!(out.contains("2024-05-01"), "access date lost: {out}");
     }
 
+    fn chicago(yaml: &str) -> String {
+        let entry = parse(yaml);
+        let style = crate::render::resolve_style("chicago-author-date").unwrap();
+        crate::render::render_bibliography(&[&entry], &style, hayagriva::BufWriteFormat::Plain)
+            .unwrap()
+            .remove(0)
+            .text
+    }
+
+    const BOOK: &str = "b:\n  type: book\n  title: The Book\n  author: Doe, Jane\n  date: 1999\n  publisher: Fortress\n";
+
+    #[test]
+    fn a_book_series_is_its_own_anthology_parent_and_renders() {
+        let (out, after) = edit(BOOK, |f| {
+            f.series = "Library of Theology".into();
+            f.series_number = "12".into();
+            f.volume = "3".into();
+        });
+        assert_eq!(after.series, "Library of Theology");
+        assert_eq!(after.series_number, "12");
+        assert_eq!(after.volume, "3", "series number leaked into volume");
+        assert_eq!(after.container, "", "series shown as Published in");
+        assert!(out.contains("type: anthology"), "{out}");
+        let text = chicago(&out);
+        assert!(text.contains("Library of Theology 12"), "{text}");
+        assert!(!text.contains("pt."), "read as a multi-volume set: {text}");
+    }
+
+    #[test]
+    fn a_series_editor_is_stored_on_the_series() {
+        let (out, after) = edit(BOOK, |f| {
+            f.series = "Library of Theology".into();
+            f.creators
+                .push(Creator::new(CreatorRole::SeriesEditor, "Smith", "Sam"));
+        });
+        let series_editors: Vec<_> = after
+            .creators
+            .iter()
+            .filter(|c| c.role == CreatorRole::SeriesEditor)
+            .collect();
+        assert_eq!(series_editors.len(), 1);
+        let entry = parse(&out);
+        assert!(
+            entry.editors().is_none(),
+            "written as the book's editor: {out}"
+        );
+        // Clearing the series and its editor removes the parent altogether.
+        let (out, after) = edit(&out, |f| {
+            f.series.clear();
+            f.creators.retain(|c| c.role != CreatorRole::SeriesEditor);
+        });
+        assert_eq!(after.series, "");
+        assert!(!out.contains("parent"), "{out}");
+    }
+
+    #[test]
+    fn a_bibtex_style_book_series_reads_as_series() {
+        // Hayagriva's BibTeX import writes a book's series as a `book`-typed parent.
+        let yaml = "b:\n  type: book\n  title: The Book\n  parent:\n    type: book\n    title: Old Series\n    volume: 4\n";
+        let f = read_fields(&parse(yaml));
+        assert_eq!(
+            (f.series.as_str(), f.series_number.as_str()),
+            ("Old Series", "4")
+        );
+        assert_eq!((f.container.as_str(), f.volume.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn a_chapter_series_goes_on_its_book() {
+        let chapter = "c:\n  type: chapter\n  title: A Chapter\n  author: Zed, Zoe\n  parent:\n    type: anthology\n    title: Big Anthology\n    date: 2001\n";
+        let (out, after) = edit(chapter, |f| {
+            f.series = "Studies in Things".into();
+            f.series_number = "7".into();
+        });
+        assert_eq!(after.container, "Big Anthology");
+        assert_eq!(after.series, "Studies in Things");
+        let entry = parse(&out);
+        let book = &entry.parents()[0];
+        assert_eq!(
+            title_string(&book.parents()[0]).as_deref(),
+            Some("Studies in Things")
+        );
+        assert!(chicago(&out).contains("Studies in Things 7"), "{out}");
+    }
+
+    #[test]
+    fn adding_a_container_keeps_an_existing_series() {
+        let (out, _) = edit(BOOK, |f| f.series = "A Series".into());
+        let (_, after) = edit(&out, |f| f.container = "Somewhere".into());
+        assert_eq!(after.series, "A Series");
+        assert_eq!(after.container, "Somewhere");
+    }
+
+    #[test]
+    fn short_titles_round_trip_and_survive_a_title_edit() {
+        let (out, after) = edit(ARTICLE, |f| {
+            f.short_title = "Things".into();
+            f.container_short = "JoT".into();
+        });
+        assert_eq!(after.short_title, "Things");
+        assert_eq!(after.container_short, "JoT");
+        let (_, after) = edit(&out, |f| f.title = "On More Things".into());
+        assert_eq!(after.title, "On More Things");
+        assert_eq!(after.short_title, "Things");
+        assert_eq!(after.container_short, "JoT");
+    }
+
+    #[test]
+    fn original_publication_is_an_original_parent() {
+        let (out, after) = edit(BOOK, |f| {
+            f.original_date = "1937".into();
+            f.original_title = "Orig Titel".into();
+            f.original_publisher = "Verlag".into();
+            f.original_location = "Berlin".into();
+        });
+        assert_eq!(after.original_date, "1937");
+        assert_eq!(after.original_publisher, "Verlag");
+        assert_eq!(after.original_location, "Berlin");
+        assert!(chicago(&out).contains("(1937) 1999"), "{}", chicago(&out));
+        let (out, after) = edit(&out, |f| {
+            f.original_date.clear();
+            f.original_title.clear();
+            f.original_publisher.clear();
+            f.original_location.clear();
+        });
+        assert_eq!(after.original_date, "");
+        assert!(!out.contains("original"), "{out}");
+    }
+
+    #[test]
+    fn scalars_identifiers_and_access_date_round_trip() {
+        let (out, after) = edit(ARTICLE, |f| {
+            f.edition = "2".into();
+            f.volume_total = "5".into();
+            f.page_total = "412".into();
+            f.chapter = "3".into();
+            f.language = "de".into();
+            f.abstract_text = "About things.".into();
+            f.extra = "Reprinted 2004.".into();
+            f.archive = "Some Archive".into();
+            f.archive_location = "Box 4".into();
+            f.call_number = "BT 75".into();
+            f.issn = "1234-5678".into();
+            f.pmid = "123".into();
+            f.arxiv = "2101.00001".into();
+            f.number = "TR-9".into();
+            f.version = "2.1".into();
+            f.organization = "Some Court".into();
+            f.url = "https://example.org/".into();
+            f.accessed = "2026-11-30".into();
+        });
+        assert_eq!(after.edition, "2");
+        assert_eq!(after.volume_total, "5");
+        assert_eq!(after.page_total, "412");
+        assert_eq!(after.chapter, "3");
+        assert_eq!(after.language, "de");
+        assert_eq!(after.abstract_text, "About things.");
+        assert_eq!(after.extra, "Reprinted 2004.");
+        assert_eq!(after.archive_location, "Box 4");
+        assert_eq!(after.call_number, "BT 75");
+        assert_eq!(
+            (after.issn.as_str(), after.pmid.as_str()),
+            ("1234-5678", "123")
+        );
+        assert_eq!(
+            (after.arxiv.as_str(), after.number.as_str()),
+            ("2101.00001", "TR-9")
+        );
+        assert_eq!(after.organization, "Some Court");
+        assert_eq!(after.version, "2.1");
+        assert_eq!(after.accessed, "2026-11-30");
+        assert!(out.contains("note: Reprinted 2004."), "{out}");
+        // Clearing the access date keeps the URL.
+        let (_, after) = edit(&out, |f| f.accessed.clear());
+        assert_eq!(
+            (after.url.as_str(), after.accessed.as_str()),
+            ("https://example.org/", "")
+        );
+    }
+
+    #[test]
+    fn an_access_date_without_a_url_is_refused() {
+        let current = read_fields(&parse(BOOK));
+        let mut edited = current.clone();
+        edited.accessed = "2026-11-30".into();
+        assert!(apply_fields_to_yaml(BOOK, &current, &edited).is_err());
+    }
+
+    #[test]
+    fn a_full_date_reads_whole() {
+        let yaml = "b:\n  type: book\n  title: T\n  date: 1999-05-03\n";
+        assert_eq!(read_fields(&parse(yaml)).year, "1999-05-03");
+        assert_eq!(read_fields(&parse(BOOK)).year, "1999");
+    }
+
+    #[test]
+    fn one_person_in_two_roles_is_written_under_both() {
+        let (out, after) = edit(BOOK, |f| {
+            f.creators
+                .push(Creator::new(CreatorRole::Editor, "Roe", "Rick"));
+            f.creators
+                .push(Creator::new(CreatorRole::Commentator, "Roe", "Rick"));
+        });
+        let entry = parse(&out);
+        assert_eq!(entry.editors().map(|e| e.len()), Some(1));
+        assert!(out.contains("role: commentator"), "{out}");
+        assert_eq!(after.creators.len(), 3);
+    }
+
     #[test]
     fn a_parent_written_as_a_list_is_handled() {
         let yaml = "a:\n  type: article\n  title: T\n  parent:\n  - type: periodical\n    title: Old Journal\n";
         let (_, after) = edit(yaml, |f| f.container = "New Journal".into());
         assert_eq!(after.container, "New Journal");
+    }
+
+    #[test]
+    fn a_case_name_keeps_its_lowercase_v() {
+        let yaml = "c:\n  type: misc\n  title: Doe v. Roe\n  date: 1973\n";
+        let (out, after) = edit(yaml, |f| {
+            f.entry_type = "case".into();
+            f.parent_type = "book".into();
+            f.container = "U.S.".into();
+            f.volume = "410".into();
+            f.pages = "113".into();
+            f.organization = "Supreme Court".into();
+        });
+        assert_eq!(after.title, "Doe v. Roe", "{out}");
+        assert_eq!(
+            chicago(&out),
+            "Doe v. Roe, 410 U.S. 113 (Supreme Court 1973)."
+        );
+        // Editing it again doesn't double the braces.
+        let (out2, after2) = edit(&out, |f| f.title = "Doe v. Roe II".into());
+        assert_eq!(after2.title, "Doe v. Roe II", "{out2}");
+        assert!(out2.contains("{v.}") && !out2.contains("{{"), "{out2}");
+    }
+
+    #[test]
+    fn older_shapes_are_rewritten_into_ones_that_cite_their_container() {
+        use crate::item_kind::{kind_of, retype, ITEM_KINDS};
+        for (yaml, container) in [
+            ("n:\n  type: newspaper\n  title: Storm Hits\n  author: Doe, Jane\n  date: 2020-03-04\n  parent:\n    type: periodical\n    title: The Daily Example\n", "The Daily Example"),
+            ("w:\n  type: web\n  title: About\n  author: Doe, Jane\n  date: 2021\n  parent:\n    type: periodical\n    title: Example Site\n", "Example Site"),
+            ("b:\n  type: blog\n  title: Why\n  author: Doe, Jane\n  date: 2021\n  parent:\n    type: periodical\n    title: Example Blog\n", "Example Blog"),
+            ("c:\n  type: conference\n  title: On Examples\n  author: Doe, Jane\n  date: 2019\n  parent:\n    type: proceedings\n    title: Proceedings of the Example Society\n", "Proceedings of the Example Society"),
+            ("e:\n  type: entry\n  title: Hope\n  author: Doe, Jane\n  date: 2005\n  parent:\n    type: reference\n    title: Encyclopedia of Example\n", "Encyclopedia of Example"),
+        ] {
+            // (The encyclopedia's title does print before, but as a book's title, after the
+            // entry's own.)
+            if !yaml.starts_with("e:") {
+                assert!(!chicago(yaml).contains(container), "already fine? {yaml}");
+            }
+            let current = read_fields(&parse(yaml));
+            let kind = &ITEM_KINDS[kind_of(&current).unwrap()];
+            assert!(kind.should_reshape(&current), "{}", kind.label);
+            let (out, after) = edit(yaml, |f| retype(f, kind));
+            assert_eq!(after.container, container, "{out}");
+            assert!(chicago(&out).contains(container), "{}: {}", kind.label, chicago(&out));
+            assert!(!kind.should_reshape(&after), "{out}");
+        }
     }
 }

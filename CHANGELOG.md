@@ -2,6 +2,44 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [0.27.0] "Full Register" — 2026-12-01 — The full field set, every Zotero item type, and editable citation keys
+
+### Added
+
+- **Every field Zotero and Mendeley keep.** The citation form now has Series and Number in series, Short title, Journal abbreviation, Edition, Number of volumes, Number of pages, Chapter number, Original publication (date, title, publisher, place), Language, ISSN, PMID, PMCID, arXiv ID, Number (report, patent or docket), Accessed, Authority/organization, Archive, Location in archive, Call number, Extra and Abstract. All of them are stored as plain Hayagriva in the entry, so they reach citations and Typst: a book's series prints as "Library of Theology 12" in Chicago, MLA and SBL, and an original date as "(1937) 1999". The form stays short: a field shows when it has a value or when the kind of work usually needs it (a book's series and edition, a web page's access date), and "All fields" at the bottom shows the rest. That choice is remembered.
+- **One person, several roles.** Each creator row now has a role button that opens a list of checkboxes, so someone who edited a volume and wrote its commentary is one row, "Editor, Commentator", instead of two rows with the same name typed twice. On disk they're listed under each role, which is how Hayagriva expects it. An editor who is also the translator prints as "Ed. & Trans." in APA and SBL.
+- **Series Editor** is a role. It is stored on the series rather than on the work itself, which is where citation styles look for it.
+- **Fifteen more kinds of work**, so the Type list now covers Zotero's: Magazine article, Encyclopedia or dictionary entry, Report section, Preprint, Letter, Email, Presentation, Forum post, Film, Artwork, Map, Software, Dataset, Patent, Legal case, Statute and Bill. Each is written the way that cites correctly in Chicago, APA, MLA and SBL. A case cites as "Doe v. Roe, 410 U.S. 113 (Supreme Court 1973)", with "v." kept lowercase. The Type list now has a search box.
+- **A Type field** (Hayagriva's genre) for the description printed after the title: "PhD diss.", "Oil on canvas", "Lecture". **Version** for software and datasets.
+- **Record-keeping fields** that no citation style prints: Rights, Library catalog, Medium/format, Scale, System, Programming language, Country, Legal status, Code, Section, Session, Legislative body, Department and Reprint edition. They're kept in the note's frontmatter, under `record:`, so the entry stays pure Hayagriva.
+- **Change a citation key.** The pencil next to the key renames it. The entry's note, child notes, annotations, collections and relations follow, and the editor names any project document that still cites the old key. It doesn't edit your Typst files. From the command line: `kartoteka rename-key OLD NEW`.
+- **Imports and lookups fill the new fields.**
+  - Zotero's CSL-JSON and RIS exports bring in every field above, all of Zotero's item types, series editors, directors and interviewers.
+  - BibTeX (pasted, looked up by DOI or arXiv ID, or imported) now keeps a book's series number as its number in the series. Before, Hayagriva filed it as the book's issue. BibTeX also brings in the journal abbreviation, page count, PMID and original publication, and Better BibTeX's types for magazine and newspaper articles, letters, films, cases, software and datasets.
+  - An ISBN lookup brings in the series and language.
+  - A page added from a link records today as its access date.
+
+### Changed
+
+- **Date takes a full date.** The Year field is now Date, and shows and accepts `1999-05-03` as well as `1999`. A full date was already kept on disk but showed as just the year.
+- **A series no longer shows as "Published in".** A book imported from BibTeX with a `series` field used to show the series name under "Published in". It now shows under Series, and the volume number stays separate from the series number.
+- **Merging duplicates** also fills in an empty short title, edition, number of volumes or pages, language, abstract, ISSN, PMID, PMCID, arXiv ID, version, call number or record field from the duplicates.
+- **Conference papers, blog posts, web pages and newspaper articles cite their container.** The shapes Kartoteka used to write for these four dropped the proceedings, blog, site or newspaper name in every style. An entry in an old shape shows as before, and is rewritten into the new shape the next time you change one of its fields. Opening it, or tabbing through, writes nothing.
+- **A book's series is stored as an `anthology`** whenever its series is edited or imported. In BibTeX's shape (a `book`), Hayagriva could misread it as a multi-volume set.
+
+### Known limitations
+
+- Chicago and MLA print an editor who is also the translator twice ("Edited and translated by…" two times). The data is right and APA and SBL print it once. The doubling happens in Hayagriva's rendering of those two styles, so Typst shows it too.
+- Commentator, annotator, foreword and similar roles are kept and shown, but no citation style prints them, because CSL has no place for them.
+- Some kinds of work are written exactly like another, because that is how they cite correctly in Hayagriva:
+  - a magazine article like a newspaper article;
+  - an encyclopedia entry and a conference paper like a book chapter;
+  - a bill like a statute.
+
+  The kind you pick is remembered in the note (`record: {item-type: …}`). If you edit an entry by hand without it, the entry shows as the other kind and still cites the same.
+- Hayagriva can't cite a statute's code and section ("42 U.S.C. § 1983"), so Code and Section are record-only.
+- Chicago (notes) leaves sermons, emails, forum posts and presentations out of its bibliography, as the Chicago Manual says to. Their notes print normally.
+
 ## [0.26.1] "Current Card" — 2026-11-20 — library.yml keeps up with every edit
 
 ### Fixed

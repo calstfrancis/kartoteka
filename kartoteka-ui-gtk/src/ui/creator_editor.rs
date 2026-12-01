@@ -1,7 +1,9 @@
-//! A structured multi-creator (author/editor/translator/…) list editor. Each row picks a
-//! role, a two-field (Last/First) or single-field name, and can be reordered or removed —
-//! the first row of each role group becomes that role's list in the saved entry (see
-//! `fond_bib::creator`). Built as a plain "build function + `Rc<RefCell<Vec<Row>>>` state"
+//! A structured multi-creator (author/editor/translator/…) list editor. Each row is one
+//! person: one or more roles (picked from a checkbox popover, so someone who both edited and
+//! commented on a work is one row, "Editor, Commentator"), a two-field (Last/First) or
+//! single-field name, and can be reordered or removed. On save each row expands to one
+//! `Creator` per role, and the rows' order becomes each role's order in the saved entry (see
+//! `fond_bib::creator`) — on disk the person is simply listed under each of their roles. Built as a plain "build function + `Rc<RefCell<Vec<Row>>>` state"
 //! widget, matching this codebase's existing dynamic-list pattern (the Tasks editor in
 //! `app_window.rs`) rather than a GObject-subclassed custom widget.
 
@@ -22,7 +24,8 @@ type OnChange = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 /// up/down reordering can find "this row"'s position.
 pub struct CreatorRowWidgets {
     row: gtk4::ListBoxRow,
-    role_dropdown: gtk4::DropDown,
+    /// This person's roles, in [`CreatorListEditor`]'s offered-role order. Never empty.
+    roles: Rc<RefCell<Vec<CreatorRole>>>,
     family_entry: gtk4::Entry,
     given_entry: gtk4::Entry,
     single_entry: gtk4::Entry,
@@ -43,28 +46,55 @@ pub struct CreatorListEditor {
     on_change: OnChange,
 }
 
+/// One row's worth of starting data: a person and every role they hold.
+struct RowSeed<'a> {
+    person: &'a Creator,
+    roles: Vec<CreatorRole>,
+}
+
+/// Group a flat creator list (one entry per person *per role*) into one seed per person, in
+/// order of first appearance — so "Roe, Rick" listed as editor and again as commentator
+/// becomes a single "Editor, Commentator" row.
+fn group_by_person(initial: &[Creator]) -> Vec<RowSeed<'_>> {
+    let mut seeds: Vec<RowSeed<'_>> = Vec::new();
+    for c in initial {
+        match seeds
+            .iter_mut()
+            .find(|s| fond_bib::creator::same_person(s.person, c))
+        {
+            Some(seed) => {
+                if !seed.roles.contains(&c.role) {
+                    seed.roles.push(c.role);
+                }
+            }
+            None => seeds.push(RowSeed {
+                person: c,
+                roles: vec![c.role],
+            }),
+        }
+    }
+    seeds
+}
+
+/// "Editor, Commentator" — the role button's label.
+fn roles_label(roles: &[CreatorRole]) -> String {
+    roles
+        .iter()
+        .map(|r| r.label())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Sort `roles` into `offered`'s order (roles not offered — shouldn't happen — go last, in
+/// their existing order), so a row's label and expansion order don't depend on click order.
+fn sort_roles(roles: &mut [CreatorRole], offered: &[CreatorRole]) {
+    roles.sort_by_key(|r| offered.iter().position(|o| o == r).unwrap_or(usize::MAX));
+}
+
 fn fire_on_change(on_change: &OnChange) {
     if let Some(f) = on_change.borrow().as_ref() {
         f();
     }
-}
-
-fn role_labels() -> Vec<&'static str> {
-    CreatorRole::ALL.iter().map(|r| r.label()).collect()
-}
-
-fn role_at(index: u32) -> CreatorRole {
-    CreatorRole::ALL
-        .get(index as usize)
-        .copied()
-        .unwrap_or(CreatorRole::Author)
-}
-
-fn role_index(role: CreatorRole) -> u32 {
-    CreatorRole::ALL
-        .iter()
-        .position(|r| *r == role)
-        .unwrap_or(0) as u32
 }
 
 /// Re-append every row into `list` in `rows`' order, so the visual order always matches the
@@ -91,13 +121,112 @@ fn set_single_toggle_label(button: &gtk4::Button, single: bool) {
     button.set_child(Some(&label));
 }
 
+/// The role picker: a button labelled with the row's roles ("Editor, Commentator") that opens
+/// a two-column grid of checkboxes, one per offered role. Unchecking the last role is
+/// refused (the box re-checks itself) — a creator with no role has nowhere to be written.
+fn build_role_picker(
+    offered: &'static [CreatorRole],
+    roles: &Rc<RefCell<Vec<CreatorRole>>>,
+    on_change: &OnChange,
+) -> gtk4::MenuButton {
+    let label = gtk4::Label::new(Some(&roles_label(&roles.borrow())));
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    label.set_max_width_chars(20);
+    label.set_xalign(0.0);
+    let button_box = gtk4::Box::new(Orientation::Horizontal, 4);
+    button_box.append(&label);
+    button_box.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
+    let button = gtk4::MenuButton::builder()
+        .child(&button_box)
+        .tooltip_text("Roles — tick every part this person played (e.g. Editor and Commentator)")
+        .build();
+    button.set_valign(gtk4::Align::Center);
+    let refresh_tooltip = {
+        let button = button.clone();
+        move |roles: &[CreatorRole]| {
+            button.set_tooltip_text(Some(&format!(
+                "Roles: {} — click to change; tick every part this person played",
+                roles_label(roles)
+            )));
+        }
+    };
+    refresh_tooltip(&roles.borrow());
+
+    let grid = gtk4::Grid::builder()
+        .row_spacing(2)
+        .column_spacing(12)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let heading = gtk4::Label::new(Some("Roles"));
+    heading.add_css_class("heading");
+    heading.set_xalign(0.0);
+    grid.attach(&heading, 0, 0, 2, 1);
+    let half = offered.len().div_ceil(2);
+    for (i, role) in offered.iter().copied().enumerate() {
+        let check = gtk4::CheckButton::with_label(role.label());
+        check.set_active(roles.borrow().contains(&role));
+        let (col, row) = if i < half {
+            (0, i + 1)
+        } else {
+            (1, i - half + 1)
+        };
+        grid.attach(&check, col, row as i32, 1, 1);
+        let roles = roles.clone();
+        let on_change = on_change.clone();
+        let label = label.clone();
+        let refresh_tooltip = refresh_tooltip.clone();
+        check.connect_toggled(move |check| {
+            // Scoped: `fire_on_change` reads every row's roles back through
+            // `CreatorListEditor::creators()`, so this borrow must be dropped first (the same
+            // "already borrowed" panic the reorder buttons below once had).
+            let changed = {
+                let mut r = roles.borrow_mut();
+                if check.is_active() {
+                    if r.contains(&role) {
+                        false
+                    } else {
+                        r.push(role);
+                        sort_roles(&mut r, offered);
+                        true
+                    }
+                } else if r.len() == 1 && r[0] == role {
+                    false
+                } else {
+                    let before = r.len();
+                    r.retain(|x| *x != role);
+                    r.len() != before
+                }
+            };
+            if !check.is_active() && roles.borrow().contains(&role) {
+                // The last role can't be unticked.
+                check.set_active(true);
+                return;
+            }
+            if changed {
+                let current = roles.borrow().clone();
+                label.set_text(&roles_label(&current));
+                refresh_tooltip(&current);
+                fire_on_change(&on_change);
+            }
+        });
+    }
+    let popover = gtk4::Popover::new();
+    popover.set_child(Some(&grid));
+    button.set_popover(Some(&popover));
+    button
+}
+
 fn build_row(
     list: &gtk4::ListBox,
     scroll: &gtk4::ScrolledWindow,
     rows: &Rc<RefCell<Vec<CreatorRowWidgets>>>,
     on_change: &OnChange,
+    offered: &'static [CreatorRole],
     creator: Option<&Creator>,
-    default_role: CreatorRole,
+    initial_roles: Vec<CreatorRole>,
 ) -> CreatorRowWidgets {
     let hbox = gtk4::Box::new(Orientation::Horizontal, 6);
     hbox.set_margin_top(4);
@@ -105,9 +234,13 @@ fn build_row(
     hbox.set_margin_start(8);
     hbox.set_margin_end(8);
 
-    let role = creator.map(|c| c.role).unwrap_or(default_role);
-    let role_dropdown = gtk4::DropDown::from_strings(&role_labels());
-    role_dropdown.set_selected(role_index(role));
+    let mut initial_roles = initial_roles;
+    if initial_roles.is_empty() {
+        initial_roles.push(CreatorRole::Author);
+    }
+    sort_roles(&mut initial_roles, offered);
+    let roles = Rc::new(RefCell::new(initial_roles));
+    let role_picker = build_role_picker(offered, &roles, on_change);
 
     // `width_chars` sets a minimum request, not a cap — `hexpand` still lets these grow with
     // the row. Without it, a row crowded with the role dropdown plus five buttons squeezes
@@ -188,7 +321,7 @@ fn build_row(
     more_popover.set_child(Some(&more_actions));
     more.set_popover(Some(&more_popover));
 
-    hbox.append(&role_dropdown);
+    hbox.append(&role_picker);
     hbox.append(&name_area);
     hbox.append(&more);
     hbox.append(&remove);
@@ -209,8 +342,8 @@ fn build_row(
     let single_field_state = Rc::new(RefCell::new(single_field));
 
     // Save-on-blur/Enter, matching the outer citation form's per-field autosave — plus
-    // save-on-click for every structural change below (role, single/two-field, swap,
-    // reorder, remove), since those have no "blur" of their own to hang a save off of.
+    // save-on-click for every structural change (roles, single/two-field, swap, reorder,
+    // remove), since those have no "blur" of their own to hang a save off of.
     for entry in [&family_entry, &given_entry, &single_entry] {
         let oc_activate = on_change.clone();
         entry.connect_activate(move |_| fire_on_change(&oc_activate));
@@ -218,10 +351,6 @@ fn build_row(
         let focus = gtk4::EventControllerFocus::new();
         focus.connect_leave(move |_| fire_on_change(&oc_focus));
         entry.add_controller(focus);
-    }
-    {
-        let on_change = on_change.clone();
-        role_dropdown.connect_selected_notify(move |_| fire_on_change(&on_change));
     }
 
     {
@@ -343,7 +472,7 @@ fn build_row(
 
     CreatorRowWidgets {
         row,
-        role_dropdown,
+        roles,
         family_entry,
         given_entry,
         single_entry,
@@ -364,8 +493,19 @@ fn build_row(
 impl CreatorListEditor {
     /// Build a new editor, seeded with `initial` (typically from
     /// `fond_bib::entry::read_fields(entry).creators` or
-    /// `fond_bib::creator::parse_creators(entry)`).
+    /// `fond_bib::creator::parse_creators(entry)`), offering every role a creator can have on
+    /// the entry itself.
     pub fn new(initial: &[Creator]) -> Self {
+        Self::with_roles(initial, CreatorRole::ALL)
+    }
+
+    /// As [`Self::new`], but also offering "Series Editor" — for a form that saves through
+    /// `fond_bib::entry::apply_fields_to_yaml`, which writes series editors onto the series.
+    pub fn with_series_editor(initial: &[Creator]) -> Self {
+        Self::with_roles(initial, CreatorRole::WITH_SERIES)
+    }
+
+    fn with_roles(initial: &[Creator], offered: &'static [CreatorRole]) -> Self {
         let widget = gtk4::Box::new(Orientation::Vertical, 6);
 
         let list = gtk4::ListBox::new();
@@ -391,14 +531,15 @@ impl CreatorListEditor {
 
         let rows: Rc<RefCell<Vec<CreatorRowWidgets>>> = Rc::new(RefCell::new(Vec::new()));
         let on_change: OnChange = Rc::new(RefCell::new(None));
-        for creator in initial {
+        for seed in group_by_person(initial) {
             let row = build_row(
                 &list,
                 &scroll,
                 &rows,
                 &on_change,
-                Some(creator),
-                CreatorRole::Author,
+                offered,
+                Some(seed.person),
+                seed.roles,
             );
             rows.borrow_mut().push(row);
         }
@@ -412,14 +553,22 @@ impl CreatorListEditor {
             let rows = rows.clone();
             let on_change = on_change.clone();
             add_button.connect_clicked(move |_| {
-                // New rows default to the previous row's role — convenient when entering
+                // New rows default to the previous row's roles — convenient when entering
                 // several creators of the same (non-author) type in a row, e.g. translators.
-                let default_role = rows
+                let default_roles = rows
                     .borrow()
                     .last()
-                    .map(|r| role_at(r.role_dropdown.selected()))
-                    .unwrap_or(CreatorRole::Author);
-                let new_row = build_row(&list, &scroll, &rows, &on_change, None, default_role);
+                    .map(|r| r.roles.borrow().clone())
+                    .unwrap_or_else(|| vec![CreatorRole::Author]);
+                let new_row = build_row(
+                    &list,
+                    &scroll,
+                    &rows,
+                    &on_change,
+                    offered,
+                    None,
+                    default_roles,
+                );
                 new_row.family_entry.grab_focus();
                 rows.borrow_mut().push(new_row);
                 fire_on_change(&on_change);
@@ -444,13 +593,14 @@ impl CreatorListEditor {
         *self.on_change.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Read the editor's current state back out, in display order. Rows with no name text
-    /// at all (an "Add creator" click the user never filled in) are dropped.
+    /// Read the editor's current state back out, in display order, one `Creator` per role
+    /// per row (a row with two roles yields the same person twice). Rows with no name text at
+    /// all (an "Add creator" click the user never filled in) are dropped.
     pub fn creators(&self) -> Vec<Creator> {
         self.rows
             .borrow()
             .iter()
-            .map(|r| {
+            .flat_map(|r| {
                 let single_field = *r.single_field.borrow();
                 let (prefix, suffix, comma_suffix, alias) = r.passthrough.clone();
                 let (family, given) = if single_field {
@@ -461,8 +611,8 @@ impl CreatorListEditor {
                         r.given_entry.text().trim().to_string(),
                     )
                 };
-                Creator {
-                    role: role_at(r.role_dropdown.selected()),
+                let person = Creator {
+                    role: CreatorRole::Author,
                     family,
                     given,
                     single_field,
@@ -470,7 +620,15 @@ impl CreatorListEditor {
                     suffix,
                     comma_suffix,
                     alias,
-                }
+                };
+                r.roles
+                    .borrow()
+                    .iter()
+                    .map(|role| Creator {
+                        role: *role,
+                        ..person.clone()
+                    })
+                    .collect::<Vec<_>>()
             })
             .filter(|c| !(c.family.is_empty() && c.given.is_empty()))
             .collect()

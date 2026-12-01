@@ -114,6 +114,11 @@ pub struct NoteFrontmatter {
         serialize_with = "serialize_sorted"
     )]
     pub custom_fields: HashMap<String, String>,
+    /// Built-in record-keeping fields with no home in Hayagriva (Rights, Library Catalog,
+    /// Scale, …) and the entry's `item-type` — see [`crate::record`]. Empty values are
+    /// never stored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub record: BTreeMap<String, String>,
     /// Set when this entry was created via "Create book part…" from another entry in this
     /// library (that entry's key) — lets "Refresh from source book" re-pull the parent
     /// book's current fields later, instead of the copy silently drifting out of sync the
