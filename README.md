@@ -51,7 +51,7 @@ files with one command. `library.yml` is regenerated on every write, so
 - A creator can hold several roles in one row (say, Editor and Commentator), including Series
   Editor.
 - Zotero's item types: magazine and newspaper articles, encyclopedia entries, preprints, letters,
-  presentations, forum posts, films, artwork, maps, software, datasets, patents, legal cases,
+  presentations, lecture slides, forum posts, films, artwork, maps, software, datasets, patents, legal cases,
   statutes and bills, alongside books, chapters, articles, theses, reports, web pages and
   recordings. Each one cites correctly in Chicago, APA, MLA and SBL. Record-keeping fields no
   style prints (Rights, Library catalog, Scale, …) are kept in the entry's note.

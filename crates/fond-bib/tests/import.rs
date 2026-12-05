@@ -244,3 +244,18 @@ fn a_file_that_is_not_the_format_is_a_clear_error_and_changes_nothing() {
         .is_err());
     assert!(lib.keys_sorted().unwrap().is_empty());
 }
+
+#[test]
+fn ris_slides_become_slides_with_the_institution_in_the_place() {
+    let (_dir, lib) = temp_library();
+    let ris = "TY  - SLIDE\nAU  - Example, Jane\nTI  - The Emancipation of the Serfs\nT2  - HIST 210\nPB  - Example University\nCY  - Toronto\nPY  - 2026\nUR  - https://example.edu/w8.pptx\nER  -\n";
+    let report = lib.import_ris(ris, &ImportOptions::default()).unwrap();
+    let key = &report.imported[0];
+    let fields = fond_bib::entry::read_fields(&lib.load_entry(key).unwrap().entry);
+    let kind = fond_bib::item_kind::kind_of(&fields).unwrap();
+    assert_eq!(fond_bib::item_kind::ITEM_KINDS[kind].id, "slides");
+    assert_eq!(fields.genre, "Lecture slides");
+    assert_eq!(fields.container, "HIST 210");
+    assert_eq!(fields.location, "Example University, Toronto");
+    assert_eq!(fields.publisher, "");
+}

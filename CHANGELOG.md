@@ -2,6 +2,16 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [0.28.0] "Lantern Slide" — 2026-12-05 — Slides as a kind of work, and presentations that keep their meeting in Chicago
+
+### Added
+
+- **Slides** is a kind of work, for lecture slides and other presentation decks (PowerPoint, Keynote, Google Slides, a PDF). Give it the course as "Course or event" and the institution and city as "Place", and it cites the way Chicago asks: "Example, Jane. “The Emancipation of the Serfs.” Lecture slides. HIST 210: The Russian Empire, Example University, Toronto, March 4, 2026. URL." APA prints "[Lecture slides]" after the title. The Type field holds the description, so it can say "PowerPoint slides" instead. RIS files' `SLIDE` records now import as Slides.
+
+### Fixed
+
+- **Presentations keep their meeting's name in Chicago.** For a presentation, the Location field used to be stored as a place of publication, and a publisher together with a URL made Chicago leave out the meeting entirely. The Location field is now called Place for presentations and slides, and it is stored as the event's place, which every style prints after the event. An empty Publisher row is hidden for these two kinds. An older presentation moves its place over the next time you change it. Imports put a presentation's publisher in front of its place ("Example Society, Toronto").
+
 ## [0.27.0] "Full Register" — 2026-12-01 — The full field set, every Zotero item type, and editable citation keys
 
 ### Added

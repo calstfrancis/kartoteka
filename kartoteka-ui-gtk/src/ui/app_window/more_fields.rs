@@ -145,7 +145,7 @@ impl Field {
         match self {
             Field::Genre => matches!(
                 id,
-                "thesis" | "artwork" | "presentation" | "report" | "letter"
+                "thesis" | "artwork" | "presentation" | "slides" | "report" | "letter"
             ),
             Field::Edition => matches!(
                 id,

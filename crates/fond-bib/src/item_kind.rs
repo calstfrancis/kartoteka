@@ -155,6 +155,12 @@ impl ItemKind {
         self
     }
 
+    /// Whether it sits inside an event (a meeting, a course): the editor's Location is then the
+    /// event's place, not a place of publication — see `EntryFields::location`.
+    pub fn is_event(&self) -> bool {
+        self.parent_type == crate::entry::EVENT_TYPE
+    }
+
     /// Whether `fields` (an entry already read as this kind) is in one of the older shapes
     /// this kind rewrites into its own on the next edit.
     pub fn should_reshape(&self, fields: &EntryFields) -> bool {
@@ -274,6 +280,21 @@ pub const ITEM_KINDS: &[ItemKind] = &[
         .matching(Match::Parent("conference"))
         .genre("Paper presentation")
         .container("Meeting or event"),
+    // Lecture or presentation slides (a PowerPoint, Keynote or PDF deck): the same shape as a
+    // presentation, so the course prints as the event and the institution and city as its
+    // place — Chicago's "Lecture slides. HIST 210, Example University, Toronto, March 4,
+    // 2026." The genre names the format and tells it apart (see `kind_of`).
+    kind("slides", "Slides", "misc", "conference", true)
+        .matching(Match::Genre(&[
+            "lecture slides",
+            "slides",
+            "slide deck",
+            "powerpoint",
+            "presentation slides",
+            "google slides",
+        ]))
+        .genre("Lecture slides")
+        .container("Course or event"),
     // A `web` page in a `web` site: in a `periodical` (before 0.27) the site's name is lost.
     kind("web-page", "Web page", "web", "web", true)
         .container("Website")
@@ -397,24 +418,26 @@ pub fn kind_of_hinted(fields: &EntryFields, hint: Option<&str>) -> Option<usize>
         return position(&|k| k.label == label);
     }
     let genre = fields.genre.trim().to_lowercase();
-    position(&|k| {
-        k.entry_type == ty && matches!(k.matches, Match::Parent(p) if p == fields.parent_type)
-    })
-    .or_else(|| {
-        position(&|k| {
-            k.reads
-                .iter()
-                .any(|s| s.parent_type.is_some() && shape_matches(s, fields))
+    let genre_matches = |k: &ItemKind| matches!(k.matches, Match::Genre(gs) if gs.iter().any(|g| genre.starts_with(g)));
+    // A genre settles kinds that share a parent too (slides and a presentation are both a
+    // `misc` in a `conference`), so it's tried before the parent alone.
+    position(&|k| k.entry_type == ty && k.parent_type == fields.parent_type && genre_matches(k))
+        .or_else(|| {
+            position(&|k| {
+                k.entry_type == ty
+                    && matches!(k.matches, Match::Parent(p) if p == fields.parent_type)
+            })
         })
-    })
-    .or_else(|| {
-        position(&|k| {
-            k.entry_type == ty
-                && matches!(k.matches, Match::Genre(gs) if gs.iter().any(|g| genre.starts_with(g)))
+        .or_else(|| {
+            position(&|k| {
+                k.reads
+                    .iter()
+                    .any(|s| s.parent_type.is_some() && shape_matches(s, fields))
+            })
         })
-    })
-    .or_else(|| position(&|k| k.entry_type == ty && k.matches == Match::Type))
-    .or_else(|| position(&|k| k.reads.iter().any(|s| shape_matches(s, fields))))
+        .or_else(|| position(&|k| k.entry_type == ty && genre_matches(k)))
+        .or_else(|| position(&|k| k.entry_type == ty && k.matches == Match::Type))
+        .or_else(|| position(&|k| k.reads.iter().any(|s| shape_matches(s, fields))))
 }
 
 /// Re-type `fields` as `to`: its Hayagriva type, its parent's type, and its genre — but a
@@ -628,6 +651,19 @@ mod tests {
         assert_eq!(label_of(&fields("manuscript", "", "")), "Manuscript");
         assert_eq!(
             label_of(&fields("misc", "conference", "Lecture")),
+            "Presentation"
+        );
+        assert_eq!(
+            label_of(&fields("misc", "conference", "Lecture slides")),
+            "Slides"
+        );
+        assert_eq!(
+            label_of(&fields("misc", "conference", "PowerPoint presentation")),
+            "Slides"
+        );
+        assert_eq!(label_of(&fields("misc", "", "Slides")), "Slides");
+        assert_eq!(
+            label_of(&fields("misc", "conference", "Keynote address")),
             "Presentation"
         );
         assert_eq!(label_of(&fields("misc", "", "")), "Miscellaneous");

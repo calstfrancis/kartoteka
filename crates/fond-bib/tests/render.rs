@@ -217,3 +217,35 @@ fn whole_name_creator_survives_a_save_and_renders_in_full() {
         r[0].text
     );
 }
+
+#[test]
+fn lecture_slides_cite_their_course_and_place() {
+    use fond_bib::entry::{apply_fields_to_yaml, parse_single, read_fields};
+    use fond_bib::item_kind::{by_id, retype};
+    use std::path::Path;
+
+    let yaml = "s:\n  type: misc\n  title: The Emancipation of the Serfs\n  author: Example, Jane\n  date: 2026-03-04\n";
+    let current = read_fields(&parse_single(yaml, Path::new("s.yml")).unwrap().entry);
+    let mut edited = current.clone();
+    retype(&mut edited, by_id("slides").unwrap());
+    edited.container = "HIST 210: The Russian Empire".into();
+    edited.location = "Example University, Toronto".into();
+    edited.url = "https://example.edu/hist210/week8.pptx".into();
+    let out = apply_fields_to_yaml(yaml, &current, &edited).unwrap();
+    let entry = parse_single(&out, Path::new("s.yml")).unwrap().entry;
+
+    for (style, want) in [
+        (
+            "chicago-notes",
+            "Example, Jane. “The Emancipation of the Serfs.” Lecture slides. HIST 210: The Russian Empire, Example University, Toronto, March 4, 2026. https://example.edu/hist210/week8.pptx.",
+        ),
+        (
+            "apa",
+            "Example, J. (2026, March 4). The Emancipation of the Serfs [Lecture slides]. HIST 210: The Russian Empire, Example University, Toronto. https://example.edu/hist210/week8.pptx",
+        ),
+    ] {
+        let s = resolve_style(style).unwrap();
+        let r = render_bibliography(&[&entry], &s, BufWriteFormat::Plain).unwrap();
+        assert_eq!(r[0].text, want, "{style}");
+    }
+}

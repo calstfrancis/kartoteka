@@ -86,6 +86,11 @@ fn top_level_location_is_publication_place(entry_type: &str) -> bool {
     !matches!(entry_type, "conference" | "exhibition" | "misc")
 }
 
+/// The container type that is an event (a meeting, or a course for slides): its own
+/// `location` is the event's place (CSL `event-place`), which is what the editor's Location
+/// means for a presentation or slides — see [`EntryFields::location`].
+pub const EVENT_TYPE: &str = "conference";
+
 /// True when the entry's place of publication is only a top-level `location:` (the shape older
 /// versions wrote), so no citation style can see it. Never true for a conference/exhibition/
 /// misc entry, whose top-level `location:` is legitimately the event place.
@@ -274,6 +279,11 @@ pub struct EntryFields {
     /// at) — most citation styles' "place of publication" element (CSL `publisher-place`,
     /// Zotero's "Place") reads the nested one instead. Confirmed against
     /// `hayagriva::csl::taxonomy`'s `StandardVariable::PublisherPlace` resolution.
+    ///
+    /// For an entry inside an event (a presentation's meeting, slides' course — a container
+    /// typed [`EVENT_TYPE`]) it is instead the event's place, the event's own `location:`.
+    /// Chicago prints that after the event ("HIST 210, Example University, Toronto"); a
+    /// publisher there, given a URL too, makes Chicago drop the event's name altogether.
     pub location: String,
     pub doi: String,
     pub isbn: String,
@@ -465,9 +475,10 @@ pub fn read_fields(entry: &HEntry) -> EntryFields {
         // item" form) wrote it there by mistake, and this keeps that data visible/editable
         // instead of it silently reading as blank. `apply_fields_to_yaml` cleans up the
         // stray top-level key the next time this entry's publisher/location is saved.
-        location: entry
-            .publisher()
-            .and_then(|p| p.location())
+        location: container_of(entry)
+            .filter(|c| type_name(c) == EVENT_TYPE)
+            .and_then(|c| c.location())
+            .or_else(|| entry.publisher().and_then(|p| p.location()))
             .or_else(|| {
                 top_level_location_is_publication_place(
                     &format!("{:?}", entry.entry_type()).to_lowercase(),
@@ -658,21 +669,20 @@ pub fn apply_fields_to_yaml(
     // `publisher: Name`), or a `{name, location}` mapping when there is — matching
     // Hayagriva's own `Publisher` serialization (see `EntryFields::location`'s doc comment
     // for why location can't live at the entry's own top level instead).
-    if edited.publisher != current.publisher || edited.location != current.location {
-        let name = edited.publisher.trim();
-        let location = edited.location.trim();
-        if name.is_empty() && location.is_empty() {
-            inner.remove(key_of("publisher"));
-        } else if location.is_empty() {
-            inner.insert(key_of("publisher"), key_of(name));
-        } else {
-            let mut publisher = serde_yaml_ng::Mapping::new();
-            if !name.is_empty() {
-                publisher.insert(key_of("name"), key_of(name));
+    //
+    // An event's place is written on the event instead, once the container exists (below).
+    let is_event = edited.parent_type.trim() == EVENT_TYPE;
+    let was_event = current.parent_type.trim() == EVENT_TYPE;
+    let place_changed = edited.publisher != current.publisher
+        || edited.location != current.location
+        || is_event != was_event;
+    if place_changed && !is_event {
+        if was_event {
+            if let Some(parent) = container_mut(inner) {
+                parent.remove(key_of("location"));
             }
-            publisher.insert(key_of("location"), key_of(location));
-            inner.insert(key_of("publisher"), Value::Mapping(publisher));
         }
+        write_publisher(inner, edited.publisher.trim(), edited.location.trim());
         // Remove a stray top-level `location:` left by an entry created before this was
         // fixed (see `EntryFields::location`'s doc comment) — otherwise it sits as inert,
         // confusing leftover data now that the field it's actually read from is the nested
@@ -833,6 +843,25 @@ pub fn apply_fields_to_yaml(
         );
     }
 
+    // An event's place, on the event (creating it when the entry has none yet); any publisher
+    // keeps only its name.
+    if is_event && (place_changed || edited.container != current.container) {
+        let place = edited.location.trim();
+        write_publisher(inner, edited.publisher.trim(), "");
+        if let Some(parent) = container_mut(inner) {
+            set_or_remove(parent, "location", place);
+            if is_bare(parent) {
+                let i = yaml_slots(inner).container.expect("container exists");
+                remove_parent(inner, i);
+            }
+        } else if !place.is_empty() {
+            let mut parent = serde_yaml_ng::Mapping::new();
+            parent.insert(key_of("type"), key_of(EVENT_TYPE));
+            parent.insert(key_of("location"), key_of(place));
+            push_parent(inner, parent);
+        }
+    }
+
     // Plain entry-level fields: numbers stay YAML numbers, the rest are strings.
     for (field, was, now) in [
         ("page-total", &current.page_total, &edited.page_total),
@@ -985,6 +1014,25 @@ fn remove_parent(entry: &mut serde_yaml_ng::Mapping, i: usize) {
             entry.insert(key, Value::Mapping(m));
         }
         _ => {}
+    }
+}
+
+/// Write `publisher:` — a plain name, a `{name, location}` mapping, or nothing when both are
+/// empty (Hayagriva's own `Publisher` serialization).
+fn write_publisher(entry: &mut serde_yaml_ng::Mapping, name: &str, location: &str) {
+    use serde_yaml_ng::Value;
+    let key_of = |s: &str| Value::String(s.to_string());
+    if name.is_empty() && location.is_empty() {
+        entry.remove(key_of("publisher"));
+    } else if location.is_empty() {
+        entry.insert(key_of("publisher"), key_of(name));
+    } else {
+        let mut publisher = serde_yaml_ng::Mapping::new();
+        if !name.is_empty() {
+            publisher.insert(key_of("name"), key_of(name));
+        }
+        publisher.insert(key_of("location"), key_of(location));
+        entry.insert(key_of("publisher"), Value::Mapping(publisher));
     }
 }
 
@@ -1402,6 +1450,55 @@ mod field_tests {
         let out = apply_fields_to_yaml(yaml, &current, &edited).unwrap();
         let after = read_fields(&parse(&out));
         (out, after)
+    }
+
+    #[test]
+    fn an_events_place_is_written_on_the_event() {
+        // New slides: the course and the place both land on the `conference` parent.
+        let blank = "s:\n  type: misc\n  title: Week 8\n";
+        let (out, after) = edit(blank, |f| {
+            f.parent_type = EVENT_TYPE.into();
+            f.container = "HIST 210".into();
+            f.location = "Example University, Toronto".into();
+        });
+        assert_eq!(after.container, "HIST 210");
+        assert_eq!(after.location, "Example University, Toronto");
+        assert!(!out.contains("publisher"), "{out}");
+        let parent = parse(&out).parents()[0].clone();
+        assert_eq!(
+            parent.location().map(|l| l.value.to_string()).as_deref(),
+            Some("Example University, Toronto")
+        );
+
+        // A place with no course yet still has somewhere to go.
+        let (out, after) = edit(blank, |f| {
+            f.parent_type = EVENT_TYPE.into();
+            f.location = "Toronto".into();
+        });
+        assert_eq!(after.location, "Toronto");
+        assert!(out.contains("type: conference"), "{out}");
+
+        // An older presentation with its place under `publisher:` moves it on the next edit
+        // of the place, keeping the publisher's name.
+        let old = "p:\n  type: misc\n  title: Talk\n  publisher:\n    name: Example Society\n    location: Toronto\n  parent:\n    type: conference\n    title: Annual Meeting\n";
+        assert_eq!(read_fields(&parse(old)).location, "Toronto");
+        let (out, after) = edit(old, |f| f.location = "Montreal".into());
+        assert_eq!(after.location, "Montreal");
+        assert_eq!(after.publisher, "Example Society");
+        assert!(!out.contains("name: Example Society"), "{out}");
+
+        // Made into a book, the place becomes the publisher's again.
+        let (slides_yaml, _) = edit(blank, |f| {
+            f.parent_type = EVENT_TYPE.into();
+            f.container = "HIST 210".into();
+            f.location = "Toronto".into();
+        });
+        let (out, after) = edit(&slides_yaml, |f| {
+            f.entry_type = "book".into();
+            f.parent_type = "periodical".into();
+        });
+        assert_eq!(after.location, "Toronto");
+        assert!(out.contains("publisher:"), "{out}");
     }
 
     #[test]

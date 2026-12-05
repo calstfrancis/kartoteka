@@ -45,6 +45,15 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.28.0" date="2026-12-05">
+      <description>
+        <p>0.28.0 "Lantern Slide" — Slides is a new kind of work, for lecture slides and other
+        presentation decks: the course and the institution print the way Chicago asks
+        ("Lecture slides. HIST 210, Example University, Toronto, March 4, 2026"), and RIS slide
+        records import as Slides. Presentations now keep their meeting's name in Chicago: their
+        Location is the event's place, shown as Place in the editor.</p>
+      </description>
+    </release>
     <release version="0.27.0" date="2026-12-01">
       <description>
         <p>0.27.0 "Full Register" — every field Zotero and Mendeley keep (series, edition, short

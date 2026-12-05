@@ -109,6 +109,7 @@ so nothing else that reads creators changes.
 | Preprint | `article`, genre "Preprint" | |
 | Letter / Email / Sermon | `manuscript`, genre "Letter" / "Email" / "Sermon" | |
 | Presentation | `misc` > `conference`, genre "Paper presentation" | the conference is CSL's event |
+| Slides (added after 0.27.0) | `misc` > `conference`, genre "Lecture slides"; the course is the event, "Institution, City" the event's `location` | a `publisher` plus a `url` makes Chicago drop the event; told apart from Presentation by genre, which `kind_of` tries before the parent |
 | Web page | `web` > `web` | |
 | Blog post | `article` > `blog` | `post` > `blog` is left out of Chicago's bibliography |
 | Forum post | `post` > `thread` | |

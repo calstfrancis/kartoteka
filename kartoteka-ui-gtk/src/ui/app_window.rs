@@ -2893,21 +2893,34 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
     content.append(&runtime_row);
     // Interviewer for interviews, running time for recordings — hidden otherwise; the
     // container's caption is the kind's ("Journal", "Reporter", …).
+    let publisher_row = labeled("Publisher", &publisher);
+    let location_row = labeled("Location", &location);
     let show_kind_rows = {
         let interviewer_row = interviewer_row.clone();
         let runtime_row = runtime_row.clone();
         let container_row = container_row.clone();
+        let publisher_row = publisher_row.clone();
+        let publisher = publisher.clone();
+        let location_row = location_row.clone();
+        let location = location.clone();
         move |i: u32| {
             let kind = &kinds[i as usize];
             interviewer_row.set_visible(kind.label == "Interview");
             runtime_row.set_visible(kind.is_media);
             set_row_caption(&container_row, kind.container_label);
+            show_place_rows(
+                Some(kind),
+                &publisher_row,
+                &publisher,
+                &location_row,
+                &location,
+            );
         }
     };
     show_kind_rows(type_drop.selected());
     type_drop.connect_selected_notify(move |d| show_kind_rows(d.selected()));
-    content.append(&labeled("Publisher", &publisher));
-    content.append(&labeled("Location", &location));
+    content.append(&publisher_row);
+    content.append(&location_row);
     content.append(&labeled("DOI", &doi));
     content.append(&labeled("ISBN", &isbn));
     content.append(&labeled("URL", &url));
@@ -9406,7 +9419,13 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     part_rows.append(&interviewer_row);
     let runtime_row = labeled("Running time", &runtime_entry);
     part_rows.append(&runtime_row);
+    let publisher_row = labeled("Publisher", &publisher_entry);
+    let location_row = labeled("Location", &location_entry);
     let show_rows_for: Rc<dyn Fn(u32)> = {
+        let publisher_row = publisher_row.clone();
+        let publisher_entry = publisher_entry.clone();
+        let location_row = location_row.clone();
+        let location_entry = location_entry.clone();
         let part_rows = part_rows.clone();
         let numbers = numbers.clone();
         let container_entry = container_entry.clone();
@@ -9435,6 +9454,13 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             container_caption.set_text(kind.map_or("Published in", |k| k.container_label));
             interviewer_row.set_visible(kind.is_some_and(|k| k.label == "Interview"));
             runtime_row.set_visible(is_media || !runtime_entry.text().is_empty());
+            show_place_rows(
+                kind,
+                &publisher_row,
+                &publisher_entry,
+                &location_row,
+                &location_entry,
+            );
         })
     };
     show_rows_for(type_drop.selected());
@@ -9445,8 +9471,8 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         type_drop.connect_selected_notify(move |d| show_rows_for(d.selected()));
     }
 
-    fields.append(&labeled("Publisher", &publisher_entry));
-    fields.append(&labeled("Location", &location_entry));
+    fields.append(&publisher_row);
+    fields.append(&location_row);
     fields.append(&labeled("DOI", &doi_entry));
     fields.append(&labeled("ISBN", &isbn_entry));
     fields.append(&labeled("URL", &url_entry));
@@ -12518,6 +12544,26 @@ fn searchable_drop_down(labels: &[&str]) -> gtk4::DropDown {
     )));
     drop.set_enable_search(true);
     drop
+}
+
+/// Fit the Publisher and Location rows to `kind`. For a presentation or slides the Location is
+/// the event's place ("Example University, Toronto") and an empty Publisher is hidden: given a
+/// URL as well, a publisher makes Chicago drop the course or meeting from the citation.
+fn show_place_rows(
+    kind: Option<&fond_bib::item_kind::ItemKind>,
+    publisher_row: &gtk4::Box,
+    publisher: &gtk4::Entry,
+    location_row: &gtk4::Box,
+    location: &gtk4::Entry,
+) {
+    let event = kind.is_some_and(|k| k.is_event());
+    publisher_row.set_visible(!event || !publisher.text().is_empty());
+    set_row_caption(location_row, if event { "Place" } else { "Location" });
+    location.set_placeholder_text(Some(if event {
+        "Institution and city, e.g. Example University, Toronto"
+    } else {
+        "City of publication, e.g. London"
+    }));
 }
 
 /// Re-caption a row built by `labeled` (its first child is the caption label).

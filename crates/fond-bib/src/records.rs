@@ -49,6 +49,7 @@ pub enum Kind {
     Software,
     Dataset,
     Presentation,
+    Slides,
     Film,
     Video,
     Audio,
@@ -87,6 +88,7 @@ impl Kind {
             Kind::Software => "software",
             Kind::Dataset => "dataset",
             Kind::Presentation => "presentation",
+            Kind::Slides => "slides",
             Kind::Film => "film",
             Kind::Video => "video",
             Kind::Audio => "audio",
@@ -235,6 +237,17 @@ impl Work {
             original_location: t(&self.original_location),
             ..current.clone()
         };
+        // At an event (a presentation, slides) the institution is part of the place, and a
+        // publisher would make Chicago drop the event's name (see `EntryFields::location`).
+        if kind.parent_type == entry::EVENT_TYPE && !edited.publisher.is_empty() {
+            edited.location = [edited.publisher.as_str(), edited.location.as_str()]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            edited.publisher.clear();
+        }
         // A series only a few kinds can carry (a web page's would be refused).
         if !entry::supports_series(kind.entry_type, kind.parent_type) {
             edited.series.clear();
@@ -371,7 +384,7 @@ fn ris_kind(code: &str) -> Kind {
         "MAP" => Kind::Map,
         "COMP" => Kind::Software,
         "DATA" | "AGGR" => Kind::Dataset,
-        "SLIDE" => Kind::Presentation,
+        "SLIDE" => Kind::Slides,
         "MPCT" => Kind::Film,
         "VIDEO" => Kind::Video,
         "SOUND" | "MUSIC" => Kind::Audio,
