@@ -248,4 +248,21 @@ fn lecture_slides_cite_their_course_and_place() {
         let r = render_bibliography(&[&entry], &s, BufWriteFormat::Plain).unwrap();
         assert_eq!(r[0].text, want, "{style}");
     }
+
+    // The week prints as part of the description, in every style (SBL too).
+    let current = read_fields(&entry);
+    let mut edited = current.clone();
+    edited.genre = fond_bib::item_kind::genre_with_week("Lecture slides", "8");
+    let out = apply_fields_to_yaml(&out, &current, &edited).unwrap();
+    let entry = parse_single(&out, Path::new("s.yml")).unwrap().entry;
+    for (style, want) in [
+        ("chicago-notes", "Lecture slides, week 8. HIST 210"),
+        ("apa", "[Lecture slides, week 8]. HIST 210"),
+        ("mla", "Lecture slides, week 8."),
+        ("sbl", "Lecture slides, week 8,"),
+    ] {
+        let s = resolve_style(style).unwrap();
+        let r = render_bibliography(&[&entry], &s, BufWriteFormat::Plain).unwrap();
+        assert!(r[0].text.contains(want), "{style}: {}", r[0].text);
+    }
 }

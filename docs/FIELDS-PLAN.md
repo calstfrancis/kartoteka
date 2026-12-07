@@ -110,6 +110,7 @@ so nothing else that reads creators changes.
 | Letter / Email / Sermon | `manuscript`, genre "Letter" / "Email" / "Sermon" | |
 | Presentation | `misc` > `conference`, genre "Paper presentation" | the conference is CSL's event |
 | Slides (added after 0.27.0) | `misc` > `conference`, genre "Lecture slides"; the course is the event, "Institution, City" the event's `location` | a `publisher` plus a `url` makes Chicago drop the event; told apart from Presentation by genre, which `kind_of` tries before the parent |
+| Slides' week or class (after 0.28.0) | in the genre: "Lecture slides, week 8" (`item_kind::slides_week`/`genre_with_week`) | the only place every style prints it, SBL included; `serial-number` prints "Lecture Slides No. Week 8", `volume`/`issue` "Vol."/"no." |
 | Web page | `web` > `web` | |
 | Blog post | `article` > `blog` | `post` > `blog` is left out of Chicago's bibliography |
 | Forum post | `post` > `thread` | |

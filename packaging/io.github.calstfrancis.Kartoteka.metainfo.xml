@@ -45,6 +45,15 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.29.0" date="2026-12-07">
+      <description>
+        <p>0.29.0 "Sorted Deck" — Slides have a "Week or class" field that prints in every
+        style ("Lecture slides, week 8"). Search now matches the course, journal or book an
+        entry is in and its description, so a class code lists every deck for that class, and
+        an optional "Published in" column sorts slides by course. Slides and presentations no
+        longer show an empty Volume, Issue and Pages row.</p>
+      </description>
+    </release>
     <release version="0.28.0" date="2026-12-05">
       <description>
         <p>0.28.0 "Lantern Slide" — Slides is a new kind of work, for lecture slides and other

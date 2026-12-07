@@ -154,6 +154,22 @@ fn rebuild_from_scratch_after_deletion_is_consistent() {
 }
 
 #[test]
+fn slides_are_found_by_course_and_week() {
+    let (_dir, lib) = seed();
+    fs::write(
+        lib.entry_path("example2026serfs"),
+        "example2026serfs:\n  type: misc\n  title: The Emancipation of the Serfs\n  author: Example, Jane\n  date: 2026-03-04\n  genre: Lecture slides, week 8\n  parent:\n    type: conference\n    title: \"HIST 210: The Russian Empire\"\n",
+    )
+    .unwrap();
+    let idx = SearchIndex::rebuild(&lib, &index_dir(&lib), |_| None, |_| None).unwrap();
+    for query in ["hist", "container:russian", "week", "genre:8"] {
+        let hits = idx.search(query, 10).unwrap();
+        assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+        assert_eq!(hits[0].key, "example2026serfs", "{query}");
+    }
+}
+
+#[test]
 fn facet_scoping_and_ai_text_are_indexed() {
     use fond_bib::AiMetadata;
     let (_dir, lib) = seed();

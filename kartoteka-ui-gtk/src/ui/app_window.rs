@@ -15,6 +15,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use webkit6::prelude::*;
 
+use fond_bib::item_kind::slides_week;
 use fond_bib::{entry as bibentry, Library};
 
 use crate::config::Config;
@@ -31,6 +32,11 @@ struct EntrySummary {
     author: String,
     year: String,
     title: String,
+    /// The work it sits in (journal, book, show — a course for slides), for the optional
+    /// "Published in" column and the search box.
+    container: String,
+    /// Its genre ("Lecture slides, week 8"), for the search box.
+    genre: String,
     /// Whether a readable (present-on-disk) PDF/EPUB attachment exists, for the list row's
     /// availability icon — same detection `show_detail` uses for its own Read button, computed
     /// once at load time rather than re-reading each entry's note on every list render.
@@ -122,6 +128,7 @@ pub(crate) mod entry_row {
             *imp.title.borrow_mut() = e.title.clone();
             *imp.author.borrow_mut() = e.author.clone();
             *imp.year.borrow_mut() = e.year.clone();
+            *imp.container.borrow_mut() = e.container.clone();
             imp.has_pdf.set(e.has_pdf);
             imp.has_epub.set(e.has_epub);
             *imp.tags.borrow_mut() = e.tags.clone();
@@ -146,6 +153,9 @@ pub(crate) mod entry_row {
         }
         pub fn year(&self) -> String {
             self.imp().year.borrow().clone()
+        }
+        pub fn container(&self) -> String {
+            self.imp().container.borrow().clone()
         }
         pub fn has_pdf(&self) -> bool {
             self.imp().has_pdf.get()
@@ -175,10 +185,11 @@ pub(crate) mod entry_row {
         }
         /// Update the cached display fields after a save, so the row reflects the edit
         /// immediately without waiting for the next full list rebuild.
-        pub fn set_display(&self, title: String, author: String, year: String) {
+        pub fn set_display(&self, title: String, author: String, year: String, container: String) {
             *self.imp().title.borrow_mut() = title;
             *self.imp().author.borrow_mut() = author;
             *self.imp().year.borrow_mut() = year;
+            *self.imp().container.borrow_mut() = container;
         }
     }
 
@@ -193,6 +204,7 @@ pub(crate) mod entry_row {
             pub title: RefCell<String>,
             pub author: RefCell<String>,
             pub year: RefCell<String>,
+            pub container: RefCell<String>,
             pub has_pdf: Cell<bool>,
             pub has_epub: Cell<bool>,
             pub tags: RefCell<String>,
@@ -2873,6 +2885,9 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
     let runtime = gtk4::Entry::builder()
         .placeholder_text("e.g. 54:00 or 1:02:03")
         .build();
+    let week = gtk4::Entry::builder()
+        .placeholder_text("e.g. 8, or Class 12")
+        .build();
     let publisher = gtk4::Entry::new();
     let location = gtk4::Entry::builder()
         .placeholder_text("City of publication, e.g. London")
@@ -2891,13 +2906,16 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
     content.append(&interviewer_row);
     let runtime_row = labeled("Running time", &runtime);
     content.append(&runtime_row);
-    // Interviewer for interviews, running time for recordings — hidden otherwise; the
-    // container's caption is the kind's ("Journal", "Reporter", …).
+    let week_row = labeled("Week or class", &week);
+    content.append(&week_row);
+    // Interviewer for interviews, running time for recordings, week for slides — hidden
+    // otherwise; the container's caption is the kind's ("Journal", "Reporter", …).
     let publisher_row = labeled("Publisher", &publisher);
     let location_row = labeled("Location", &location);
     let show_kind_rows = {
         let interviewer_row = interviewer_row.clone();
         let runtime_row = runtime_row.clone();
+        let week_row = week_row.clone();
         let container_row = container_row.clone();
         let publisher_row = publisher_row.clone();
         let publisher = publisher.clone();
@@ -2907,6 +2925,7 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
             let kind = &kinds[i as usize];
             interviewer_row.set_visible(kind.label == "Interview");
             runtime_row.set_visible(kind.is_media);
+            week_row.set_visible(kind.id == "slides");
             set_row_caption(&container_row, kind.container_label);
             show_place_rows(
                 Some(kind),
@@ -2965,6 +2984,8 @@ fn show_new_item_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
             };
             let genre = if kind.label == "Interview" {
                 fond_bib::item_kind::genre_for_interviewer(&interviewer.text())
+            } else if kind.id == "slides" {
+                fond_bib::item_kind::genre_with_week(kind.genre.unwrap_or_default(), &week.text())
             } else {
                 kind.genre.unwrap_or_default().to_string()
             };
@@ -4925,6 +4946,8 @@ fn update_entry_summary_in_place(state: &Rc<RefCell<AppState>>, widgets: &Rc<Wid
         .unwrap_or_default();
     let entry_type = format!("{:?}", parsed.entry.entry_type()).to_lowercase();
     let isbn = parsed.entry.isbn().unwrap_or_default().to_string();
+    let container = bibentry::container_title(&parsed.entry);
+    let genre = bibentry::genre_text(&parsed.entry);
 
     {
         let mut s = state.borrow_mut();
@@ -4935,6 +4958,8 @@ fn update_entry_summary_in_place(state: &Rc<RefCell<AppState>>, widgets: &Rc<Wid
                 e.year = year.clone();
                 e.entry_type = entry_type;
                 e.isbn = isbn;
+                e.container = container.clone();
+                e.genre = genre;
             }
         }
     }
@@ -4942,7 +4967,7 @@ fn update_entry_summary_in_place(state: &Rc<RefCell<AppState>>, widgets: &Rc<Wid
     for i in 0..widgets.store.n_items() {
         if let Some(row) = widgets.store.item(i).and_downcast::<EntryRow>() {
             if row.key() == key {
-                row.set_display(title, author, year);
+                row.set_display(title, author, year, container);
                 break;
             }
         }
@@ -5057,6 +5082,8 @@ fn open_library(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: Path
                             .map(|y| y.to_string())
                             .unwrap_or_default(),
                         title: bibentry::title_string(&parsed.entry).unwrap_or_default(),
+                        container: bibentry::container_title(&parsed.entry),
+                        genre: bibentry::genre_text(&parsed.entry),
                         key,
                         has_pdf,
                         has_epub,
@@ -6236,6 +6263,7 @@ fn show_columns_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
     };
 
     let mut toggles: Vec<(String, String)> = vec![
+        ("container".to_string(), "Published in".to_string()),
         ("tags".to_string(), "Tags".to_string()),
         ("status".to_string(), "Status".to_string()),
     ];
@@ -7970,7 +7998,8 @@ fn refresh_list(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
         } else {
             let base_set: std::collections::HashSet<usize> = base.iter().copied().collect();
             // Typed-so-far matching: every word typed must appear somewhere in the entry's
-            // title, author, key, tags or year, ignoring case and accents and in any order —
+            // title, author, key, tags, year, container (a slide deck's course) or genre
+            // ("Lecture slides, week 8"), ignoring case and accents and in any order —
             // `zizek` finds Žižek, `black power` finds "Black Theology and Black Power".
             let substring_matches = |q: &str| -> Vec<usize> {
                 s.entries
@@ -7978,8 +8007,8 @@ fn refresh_list(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
                     .enumerate()
                     .filter(|(_, e)| {
                         let haystack = fond_bib::key::search_fold(&format!(
-                            "{} {} {} {} {}",
-                            e.title, e.author, e.key, e.tags, e.year
+                            "{} {} {} {} {} {} {}",
+                            e.title, e.author, e.key, e.tags, e.year, e.container, e.genre
                         ));
                         fond_bib::key::matches_all_words(&haystack, q)
                     })
@@ -8337,6 +8366,19 @@ fn build_entries_column_view() -> (
         EntryRow::year,
     )
     .set_id(Some("year"));
+    // Published in (a slide deck's course, an article's journal): off by default like
+    // tags/status below; sortable, so slides can be grouped by class.
+    let container_column = add_text_column(
+        &column_view,
+        ColumnSpec {
+            title: "Published in".into(),
+            expand: false,
+            width: 180,
+        },
+        EntryRow::container,
+    );
+    container_column.set_id(Some("container"));
+    container_column.set_visible(false);
     // Tags/status: like the built-in fields above but off by default (most libraries won't
     // want every optional column cluttering the sheet at once) — toggled on via the Columns
     // dialog (`win.columns`), same mechanism as per-library custom-field columns
@@ -8450,7 +8492,7 @@ fn reorder_columns(column_view: &gtk4::ColumnView, order: &[String]) {
 /// custom-field columns get their visibility set at creation time instead, in
 /// `sync_custom_field_columns`.
 fn apply_column_visibility(column_view: &gtk4::ColumnView, config: &Config) {
-    for id in ["tags", "status"] {
+    for id in ["container", "tags", "status"] {
         if let Some(col) = column_by_id(column_view, id) {
             col.set_visible(config.column_visible.get(id).copied().unwrap_or(false));
         }
@@ -8643,7 +8685,13 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         .build();
     // Series, edition, short titles, original publication, extra identifiers, archive data,
     // abstract — `more_fields.rs`. Built here so `save_citation` can read it back.
-    let more = more_fields::MoreFields::new(&current_fields, &current_record, labeled);
+    let current_kind = kind_at(current_choice as u32);
+    let is_slides = current_kind.is_some_and(|k| k.id == "slides");
+    let more = more_fields::MoreFields::new(
+        &for_more_fields(&current_fields, current_kind),
+        &current_record,
+        labeled,
+    );
     let publisher_entry = gtk4::Entry::builder()
         .text(&current_fields.publisher)
         .build();
@@ -8675,6 +8723,17 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     let runtime_entry = gtk4::Entry::builder()
         .text(&current_fields.runtime)
         .placeholder_text("e.g. 54:00 or 1:02:03")
+        .build();
+    // Slides' week (or class) lives in the genre too ("Lecture slides, week 8" — see
+    // `fond_bib::item_kind::slides_week`), edited here on its own; the Type row shows just the
+    // format, so nothing is shown twice.
+    let week_entry = gtk4::Entry::builder()
+        .text(if is_slides {
+            slides_week(&current_fields.genre).1
+        } else {
+            String::new()
+        })
+        .placeholder_text("e.g. 8, or Class 12")
         .build();
 
     // One save path for the whole citation-fields form: rebuilds a full `EntryFields` from
@@ -8718,6 +8777,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         let url_entry = url_entry.clone();
         let interviewer_entry = interviewer_entry.clone();
         let runtime_entry = runtime_entry.clone();
+        let week_entry = week_entry.clone();
         let more = more.clone();
         Rc::new(move || {
             let current = current_fields_cell.borrow().clone();
@@ -8791,6 +8851,12 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                     edited.genre =
                         fond_bib::item_kind::genre_for_interviewer(&interviewer_entry.text());
                 }
+                if kind.id == "slides" {
+                    edited.genre = fond_bib::item_kind::genre_with_week(
+                        slides_week(&edited.genre).0,
+                        &week_entry.text(),
+                    );
+                }
             }
             if edited == current && new_hint == current_hint {
                 return;
@@ -8825,7 +8891,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             match result {
                 Some(Ok(())) => {
                     rebuild_index_silent(&state);
-                    more.show_values(&edited);
+                    more.show_values(&for_more_fields(&edited, kind_at(type_drop.selected())));
                     *current_fields_cell.borrow_mut() = edited;
                     update_entry_summary_in_place(&state, &widgets, &key);
                 }
@@ -8848,6 +8914,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         &url_entry,
         &interviewer_entry,
         &runtime_entry,
+        &week_entry,
     ] {
         let save = save_citation.clone();
         entry.connect_activate(move |_| save());
@@ -9419,6 +9486,8 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     part_rows.append(&interviewer_row);
     let runtime_row = labeled("Running time", &runtime_entry);
     part_rows.append(&runtime_row);
+    let week_row = labeled("Week or class", &week_entry);
+    part_rows.append(&week_row);
     let publisher_row = labeled("Publisher", &publisher_entry);
     let location_row = labeled("Location", &location_entry);
     let show_rows_for: Rc<dyn Fn(u32)> = {
@@ -9450,10 +9519,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                     || !runtime_entry.text().is_empty()
                     || kind.is_some_and(|k| k.has_container),
             );
-            numbers.set_visible(!is_media || has_numbers);
+            // A recording's or an event's (slides, a talk) numbers would only print as a
+            // stray "Vol." or "no.", so they stay out of the way unless one is filled in.
+            let is_event = kind.is_some_and(|k| k.is_event());
+            numbers.set_visible(!(is_media || is_event) || has_numbers);
             container_caption.set_text(kind.map_or("Published in", |k| k.container_label));
             interviewer_row.set_visible(kind.is_some_and(|k| k.label == "Interview"));
             runtime_row.set_visible(is_media || !runtime_entry.text().is_empty());
+            week_row.set_visible(kind.is_some_and(|k| k.id == "slides"));
             show_place_rows(
                 kind,
                 &publisher_row,
@@ -12544,6 +12617,19 @@ fn searchable_drop_down(labels: &[&str]) -> gtk4::DropDown {
     )));
     drop.set_enable_search(true);
     drop
+}
+
+/// The fields as the "more fields" rows show them: slides' genre without its week, which has a
+/// row of its own (`fond_bib::item_kind::slides_week`).
+fn for_more_fields(
+    f: &fond_bib::entry::EntryFields,
+    kind: Option<&fond_bib::item_kind::ItemKind>,
+) -> fond_bib::entry::EntryFields {
+    let mut f = f.clone();
+    if kind.is_some_and(|k| k.id == "slides") {
+        f.genre = slides_week(&f.genre).0.to_string();
+    }
+    f
 }
 
 /// Fit the Publisher and Location rows to `kind`. For a presentation or slides the Location is

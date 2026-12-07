@@ -2,7 +2,9 @@
 //! under `.kartoteka/index/` and is fully rebuildable from the authoritative files
 //! (`docs/ARCHITECTURE.md` §1). It only ever *caches* what the files already say.
 //!
-//! Indexed fields: `kind`, `key`, `type`, `author`, `title`, `year`, `tag`, `facet`, plus the
+//! Indexed fields: `kind`, `key`, `type`, `author`, `title`, `year`, `tag`, `facet`,
+//! `container` (the journal, book or show — a course for slides) and `genre` ("Lecture slides,
+//! week 8"), plus the
 //! un-stored bulk text (`alias`, `identifier`, `note`, `annotation`, `pdftext`, `epubtext`,
 //! `ai`). A bare query searches the text fields; field scoping works via the field names,
 //! e.g. `author:cone tag:christology facet:discipline year:1970`. AI-generated text is a
@@ -49,6 +51,8 @@ struct Fields {
     year: Field,
     tag: Field,
     facet: Field,
+    container: Field,
+    genre: Field,
     alias: Field,
     identifier: Field,
     note: Field,
@@ -68,6 +72,8 @@ fn build_schema() -> Schema {
     b.add_text_field("year", STRING | STORED);
     b.add_text_field("tag", TEXT | STORED);
     b.add_text_field("facet", TEXT | STORED);
+    b.add_text_field("container", TEXT);
+    b.add_text_field("genre", TEXT);
     b.add_text_field("alias", TEXT);
     b.add_text_field("identifier", TEXT);
     b.add_text_field("note", TEXT);
@@ -98,6 +104,8 @@ impl Fields {
             year: f("year")?,
             tag: f("tag")?,
             facet: f("facet")?,
+            container: f("container")?,
+            genre: f("genre")?,
             alias: f("alias")?,
             identifier: f("identifier")?,
             note: f("note")?,
@@ -316,6 +324,8 @@ impl SearchIndex {
                 fields.year => year,
                 fields.tag => tags,
                 fields.facet => facets,
+                fields.container => entry::container_title(e),
+                fields.genre => entry::genre_text(e),
                 fields.note => note_body,
                 fields.annotation => annotation,
                 fields.pdftext => pdf,
@@ -390,7 +400,7 @@ impl SearchIndex {
     }
 
     /// Run a query. Bare terms search the text fields; field scoping (`author:`, `tag:`,
-    /// `type:`, `year:`, `title:`, `kind:`) works via field names — e.g. `kind:node augustine`
+    /// `type:`, `year:`, `title:`, `kind:`, `container:`, `genre:`) works via field names — e.g. `kind:node augustine`
     /// to restrict to nodes, or `type:person` for person nodes.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let reader = self.index.reader()?;
@@ -401,6 +411,8 @@ impl SearchIndex {
             self.fields.author,
             self.fields.tag,
             self.fields.facet,
+            self.fields.container,
+            self.fields.genre,
             self.fields.alias,
             self.fields.identifier,
             self.fields.note,

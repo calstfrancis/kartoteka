@@ -420,6 +420,23 @@ fn slots_of(entry: &HEntry) -> ParentSlots {
     parent_slots(&type_name(entry), &types)
 }
 
+/// The title of the work the entry sits in — its journal, book, show, or a course for
+/// slides — or empty. For the library list and search.
+pub fn container_title(entry: &HEntry) -> String {
+    container_of(entry)
+        .and_then(|c| c.title())
+        .map(|t| t.value.to_string())
+        .unwrap_or_default()
+}
+
+/// The entry's genre ("Lecture slides, week 8", "PhD diss."), or empty.
+pub fn genre_text(entry: &HEntry) -> String {
+    entry
+        .genre()
+        .map(|g| g.value.to_string())
+        .unwrap_or_default()
+}
+
 /// The entry's container parent (journal, book, show), if any.
 fn container_of(entry: &HEntry) -> Option<&HEntry> {
     slots_of(entry).container.map(|i| &entry.parents()[i])

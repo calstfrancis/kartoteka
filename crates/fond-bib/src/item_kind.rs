@@ -487,6 +487,60 @@ pub fn genre_for_interviewer(interviewer: &str) -> String {
     }
 }
 
+/// Slides' genre split into the format and the week or class it's for: "Lecture slides, week 8"
+/// → `("Lecture slides", "8")`, "Lecture slides, class 12" → `("Lecture slides", "class 12")`.
+/// The week is written into the genre because that's the one place every style prints it
+/// ("Lecture slides, week 8. HIST 210, …" in Chicago, "[Lecture slides, week 8]" in APA, and
+/// SBL too); no number field prints cleanly for a `misc`. No week → `(genre, "")`.
+pub fn slides_week(genre: &str) -> (&str, String) {
+    let genre = genre.trim();
+    let Some((format, rest)) = genre.split_once(", ") else {
+        return (genre, String::new());
+    };
+    let rest = rest.trim();
+    let week = match rest.get(..5) {
+        Some(w) if w.eq_ignore_ascii_case("week ") => rest[5..].trim(),
+        _ => rest,
+    };
+    (format.trim(), week.to_string())
+}
+
+/// The genre for slides in `format` ("Lecture slides") for `week`, as typed: a bare number
+/// is a week ("8" → "Lecture slides, week 8"); anything else is kept, starting lowercase
+/// since it follows a comma ("Class 12" → "Lecture slides, class 12"; "HIST" stays).
+pub fn genre_with_week(format: &str, week: &str) -> String {
+    let format = format.trim();
+    let week = week.trim();
+    if week.is_empty() {
+        return format.to_string();
+    }
+    let is_number = week
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '-' | '–' | '/' | ' '));
+    let week = if is_number {
+        format!("week {week}")
+    } else {
+        let first_word = week.split_whitespace().next().unwrap_or("");
+        let capitalized =
+            first_word.chars().skip(1).all(|c| !c.is_uppercase()) && first_word.len() > 1;
+        if capitalized {
+            let mut chars = week.chars();
+            let first = chars
+                .next()
+                .map(|c| c.to_lowercase().to_string())
+                .unwrap_or_default();
+            format!("{first}{}", chars.as_str())
+        } else {
+            week.to_string()
+        }
+    };
+    if format.is_empty() {
+        week
+    } else {
+        format!("{format}, {week}")
+    }
+}
+
 /// Normalize a typed or scraped running time into the `[[hh:]mm:]ss` form Hayagriva's
 /// `runtime` field parses (`54:00`, `01:02:03`) (anything else fails the entry's parse). Accepts `54:00`,
 /// `1:02:03`, ISO 8601 (`PT54M`, `PT1H2M3S`), plain seconds (`3240`), and spelled-out units
@@ -760,6 +814,51 @@ mod tests {
         let mut f = fields("video", "", "Lecture recording");
         retype(&mut f, by_label("Audio recording").unwrap());
         assert_eq!(f.genre, "Lecture recording");
+    }
+
+    #[test]
+    fn slides_week_round_trips_through_genre() {
+        assert_eq!(
+            genre_with_week("Lecture slides", "8"),
+            "Lecture slides, week 8"
+        );
+        assert_eq!(
+            genre_with_week("Lecture slides", " 8–9 "),
+            "Lecture slides, week 8–9"
+        );
+        assert_eq!(
+            genre_with_week("PowerPoint slides", "Class 12"),
+            "PowerPoint slides, class 12"
+        );
+        assert_eq!(
+            genre_with_week("Lecture slides", "HIST lab"),
+            "Lecture slides, HIST lab"
+        );
+        assert_eq!(genre_with_week("Lecture slides", ""), "Lecture slides");
+        assert_eq!(
+            slides_week("Lecture slides, week 8"),
+            ("Lecture slides", "8".to_string())
+        );
+        assert_eq!(
+            slides_week("Lecture slides, Week 8"),
+            ("Lecture slides", "8".to_string())
+        );
+        assert_eq!(
+            slides_week("Lecture slides, class 12"),
+            ("Lecture slides", "class 12".to_string())
+        );
+        assert_eq!(
+            slides_week("Lecture slides"),
+            ("Lecture slides", String::new())
+        );
+        for week in ["8", "class 12", "unit 3: Reform"] {
+            let genre = genre_with_week("Lecture slides", week);
+            let (format, back) = slides_week(&genre);
+            assert_eq!((format, back.as_str()), ("Lecture slides", week));
+        }
+        // A week doesn't change the kind.
+        let f = fields("misc", "conference", "Lecture slides, week 8");
+        assert_eq!(label_of(&f), "Slides");
     }
 
     #[test]

@@ -2,6 +2,18 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [0.29.0] "Sorted Deck" — 2026-12-07 — Slides told apart by week and class, and search that finds them
+
+### Added
+
+- **Week or class for slides.** Slides have a "Week or class" field. Type `8` and it cites as "Lecture slides, week 8"; type `Class 12` or `Lecture 3` and it cites as "Lecture slides, class 12". It prints in every style, SBL included: "Lecture slides, week 8. HIST 210: The Russian Empire, Example University, Toronto, March 4, 2026." The Type row keeps just the format ("Lecture slides", "PowerPoint slides"), and the week stays when you change it.
+- **Find slides by class or week.** The search box now matches the course (or journal, book or show) an entry is in, and its description, so `HIST 210` lists every deck for that class and `week 8` finds that week's. In a scoped search, `container:` and `genre:` search those two on their own.
+- **A "Published in" column** for the library list, off by default, under Columns. It shows each deck's course, so sorting by it groups slides by class.
+
+### Changed
+
+- Slides and presentations no longer show the Volume, Issue and Pages row unless one of them already has a value; for them those print only as a stray "Vol." or "no.".
+
 ## [0.28.0] "Lantern Slide" — 2026-12-05 — Slides as a kind of work, and presentations that keep their meeting in Chicago
 
 ### Added
