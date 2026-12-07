@@ -36,7 +36,7 @@ jobs:
     # plus the actual build — without leaving a hang to run for GitHub's 6-hour default.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Structural version of a check CLAUDE.md used to ask Cal to remember to do by hand:
       # don't publish a build from a commit whose own CI run didn't pass. ci.yml's single
@@ -161,7 +161,7 @@ jobs:
       # the next release and every release downloaded the runtime again. warm-flatpak-cache.yml
       # saves it on main instead, where every tag finds it.
       - name: Restore flatpak user installation
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.local/share/flatpak
           key: flatpak-gnome${{ env.RUNTIME_VERSION }}-rust${{ env.RUST_EXTENSION_BRANCH }}-v1
