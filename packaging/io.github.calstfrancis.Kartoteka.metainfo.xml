@@ -45,6 +45,15 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.30.0" date="2026-12-12">
+      <description>
+        <p>0.30.0 "Tidy Drawer" — A quieter window. The main menu is down to eight rows, and a
+        new Preferences window holds the style setting and the library-wide tools. Notes,
+        people and ideas, tasks, tags and the relations map sit in a Notebook section of the
+        sidebar. Clicking the library's name switches libraries, a star saves the current
+        search, and the status bar shows how many entries are listed.</p>
+      </description>
+    </release>
     <release version="0.29.0" date="2026-12-07">
       <description>
         <p>0.29.0 "Sorted Deck" — Slides have a "Week or class" field that prints in every

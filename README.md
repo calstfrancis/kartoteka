@@ -11,7 +11,7 @@ opaque database. The search index and metadata cache are disposable and rebuild 
 files with one command. `library.yml` is regenerated on every write, so
 `#bibliography("library.yml")` in Typst is always current.
 
-> Status: **0.21.0 "Spoken Index"**. A full GTK4/libadwaita desktop app (`kartoteka-gtk`)
+> Status: **0.30.0 "Tidy Drawer"**. A full GTK4/libadwaita desktop app (`kartoteka-gtk`)
 > ships alongside the headless CLI (`kartoteka`), distributed as a flatpak — see **Install**
 > below. `CHANGELOG.md` is the record of what has shipped; `docs/UX-REVIEW.md` is the current
 > list of what to improve next.
@@ -22,7 +22,7 @@ files with one command. `library.yml` is regenerated on every write, so
   repository and stays readable without Kartoteka.
 - Multiple notes per entry — a primary note plus any number of lighter child notes, each
   listed by a title derived from its own first line and indexed for search individually —
-  plus standalone notes not attached to any entry (hamburger menu → "Standalone notes…").
+  plus standalone notes not attached to any entry (Notes, under Notebook in the sidebar).
   All note editors autosave as you type; nothing is lost by closing the dialog.
 - A sortable spreadsheet view of your entries, with optional columns for tags,
   status, and any custom field you define; drag-to-reorder columns and bulk actions
@@ -61,7 +61,7 @@ files with one command. `library.yml` is regenerated on every write, so
   (`kartoteka rename-key` from the command line).
 - Attachments are automatically renamed to a human-readable "Author Year - Title.ext" from
   the entry's citation info, instead of keeping a download's original filename; a
-  "Rename attachments to citations…" action (hamburger menu, or `kartoteka
+  "Rename attachments to citations…" action (Preferences, or `kartoteka
   rename-attachments`) backfills attachments added before this existed.
 - Reads PDFs and EPUBs in [Pereplyot](https://github.com/calstfrancis/pereplyot), a
   separate reader app (install it from the same flatpak repo), with highlights, notes,

@@ -315,12 +315,18 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     let header = adw::HeaderBar::new();
     header.add_css_class("fond-chrome");
 
+    // The title doubles as the library switcher (GNOME's "title menu" pattern): it shows
+    // which library is open, and clicking it lists recent libraries plus New/Open/Reload.
+    // That replaces the separate Open and Reload header buttons and the recent-library rows
+    // that used to sit at the top of the main menu.
     let title = adw::WindowTitle::new("Kartoteka", "no library open");
-    header.set_title_widget(Some(&title));
-
-    let open_button = gtk4::Button::from_icon_name("folder-open-symbolic");
-    open_button.set_tooltip_text(Some("Open library…"));
-    header.pack_start(&open_button);
+    let title_content = gtk4::Box::new(Orientation::Horizontal, 6);
+    title_content.append(&title);
+    title_content.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
+    let library_button = gtk4::MenuButton::builder().child(&title_content).build();
+    library_button.add_css_class("flat");
+    library_button.set_popover(Some(&build_library_popover(&config, &state, &widgets_slot)));
+    header.set_title_widget(Some(&library_button));
 
     let add_button = gtk4::Button::from_icon_name("list-add-symbolic");
     add_button.set_tooltip_text(Some("Add a reference — paste a DOI, link, ISBN or title"));
@@ -329,36 +335,37 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     let menu_button = gtk4::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .tooltip_text("Main menu")
+        .primary(true)
         .build();
-    menu_button.set_popover(Some(&build_hamburger_popover(
-        &config,
-        &state,
-        &widgets_slot,
-    )));
+    menu_button.set_popover(Some(&build_hamburger_popover()));
     header.pack_end(&menu_button);
 
-    let reload_button = gtk4::Button::from_icon_name("view-refresh-symbolic");
-    reload_button.set_tooltip_text(Some("Reload library"));
-    header.pack_end(&reload_button);
-
-    // Bulk-select toggle: turns on the spreadsheet's checkbox column and the bulk-action bar
+    // Selection mode: turns on the spreadsheet's checkbox column and the bulk-action bar
     // below it (see `bulk_bar`) — for tagging, collecting, or deleting several entries at
-    // once instead of one at a time in the detail pane.
+    // once instead of one at a time in the detail pane. GNOME's standard selection-mode icon.
     let bulk_toggle = gtk4::ToggleButton::builder()
-        .icon_name("object-select-symbolic")
-        .tooltip_text("Select multiple entries")
+        .icon_name("selection-mode-symbolic")
+        .tooltip_text("Select several entries")
         .build();
     header.pack_end(&bulk_toggle);
 
-    // Bookshelf toggle: swaps the entries pane between the spreadsheet and a cover-grid
-    // view of just the book entries (see `ui::bookshelf`). Packed right after `bulk_toggle`
-    // so the two entries-display-mode controls sit next to each other — `pack_end` calls
-    // apply in reverse visual order, so this ends up immediately left of it.
+    // List / Shelf: two linked toggles rather than one ambiguous grid icon, so it's always
+    // visible which view is showing. `bookshelf_toggle` keeps its old role (active = shelf);
+    // `list_toggle` is its group partner.
+    let list_toggle = gtk4::ToggleButton::builder()
+        .icon_name("view-list-symbolic")
+        .tooltip_text("List view")
+        .build();
     let bookshelf_toggle = gtk4::ToggleButton::builder()
         .icon_name("view-grid-symbolic")
         .tooltip_text("Bookshelf view — cover grid of books")
         .build();
-    header.pack_end(&bookshelf_toggle);
+    bookshelf_toggle.set_group(Some(&list_toggle));
+    let view_switch = gtk4::Box::new(Orientation::Horizontal, 0);
+    view_switch.add_css_class("linked");
+    view_switch.append(&list_toggle);
+    view_switch.append(&bookshelf_toggle);
+    header.pack_end(&view_switch);
 
     toolbar_view.add_top_bar(&header);
 
@@ -390,6 +397,80 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     collections_box.append(&coll_header);
     collections_box.append(&coll_scroll);
 
+    // Notebook: the library-wide places that used to hide under the main menu's "More
+    // tools" — notes, people and ideas, tasks, tags and the relations map — as named rows
+    // you can see, under the collections. Each opens the same window it always did.
+    let notebook_title = gtk4::Label::new(Some("Notebook"));
+    notebook_title.add_css_class("dim-label");
+    notebook_title.add_css_class("caption-heading");
+    notebook_title.set_xalign(0.0);
+    notebook_title.set_margin_top(10);
+    notebook_title.set_margin_bottom(2);
+    notebook_title.set_margin_start(10);
+    let notebook_list = gtk4::ListBox::new();
+    notebook_list.add_css_class("fond-list");
+    notebook_list.set_selection_mode(gtk4::SelectionMode::None);
+    notebook_list.set_margin_bottom(6);
+    for (icon, label, tooltip, action) in [
+        (
+            "document-edit-symbolic",
+            "Notes",
+            "Notes that aren't attached to any entry",
+            "win.standalone-notes",
+        ),
+        (
+            "system-users-symbolic",
+            "People and ideas",
+            "People, places, and other things you can connect your references to",
+            "win.nodes",
+        ),
+        (
+            "checkbox-checked-symbolic",
+            "Tasks",
+            "Every task across the library",
+            "win.tasks",
+        ),
+        (
+            "user-bookmarks-symbolic",
+            "Tags",
+            "Rename, merge or remove tags",
+            "win.tags",
+        ),
+        (
+            "network-workgroup-symbolic",
+            "Relations map",
+            "A bird's-eye view of how everything in the library connects",
+            "win.library-graph",
+        ),
+    ] {
+        let content = gtk4::Box::new(Orientation::Horizontal, 10);
+        content.set_margin_top(6);
+        content.set_margin_bottom(6);
+        content.set_margin_start(10);
+        content.set_margin_end(10);
+        let image = gtk4::Image::from_icon_name(icon);
+        image.add_css_class("dim-label");
+        let text = gtk4::Label::new(Some(label));
+        text.set_xalign(0.0);
+        content.append(&image);
+        content.append(&text);
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&content));
+        row.set_tooltip_text(Some(tooltip));
+        unsafe { row.set_data("notebook-action", action.to_string()) };
+        notebook_list.append(&row);
+    }
+    notebook_list.connect_row_activated(|_, row| {
+        if let Some(action) = (unsafe { row.data::<String>("notebook-action") })
+            .map(|p| unsafe { p.as_ref() }.clone())
+        {
+            let _ = row.activate_action(&action, None);
+        }
+    });
+    collections_box.append(&gtk4::Separator::new(Orientation::Horizontal));
+    collections_box.append(&notebook_title);
+    collections_box.append(&notebook_list);
+
     // Sidebar: search entry over a scrolled list.
     let sidebar = gtk4::Box::new(Orientation::Vertical, 0);
     sidebar.set_width_request(300);
@@ -402,10 +483,28 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
          matter. Narrow it down with author:, title:, tag:, type:, or year: — e.g. \
          author:berdyaev year:1937",
     ));
-    search.set_margin_top(6);
-    search.set_margin_bottom(6);
-    search.set_margin_start(6);
-    search.set_margin_end(6);
+    search.set_hexpand(true);
+
+    // Save the current search as a sidebar item: a star beside the field, available once
+    // there's something typed (it used to be "Save current search…" under More tools).
+    let save_search_button = gtk4::Button::from_icon_name("non-starred-symbolic");
+    save_search_button.add_css_class("flat");
+    save_search_button.set_tooltip_text(Some("Save this search to the sidebar"));
+    save_search_button.set_action_name(Some("win.save-search"));
+    save_search_button.set_sensitive(false);
+    {
+        let save_search_button = save_search_button.clone();
+        search.connect_search_changed(move |entry| {
+            save_search_button.set_sensitive(!entry.text().trim().is_empty());
+        });
+    }
+    let search_row = gtk4::Box::new(Orientation::Horizontal, 4);
+    search_row.set_margin_top(6);
+    search_row.set_margin_bottom(6);
+    search_row.set_margin_start(6);
+    search_row.set_margin_end(6);
+    search_row.append(&search);
+    search_row.append(&save_search_button);
 
     // Entries spreadsheet: a sortable, in-place-editable `ColumnView` in place
     // of the old card list — see `build_entries_column_view`. The factories it wires up need
@@ -490,9 +589,13 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
         "list"
     });
     view_mode_stack.set_vexpand(true);
-    bookshelf_toggle.set_active(config.borrow().bookshelf_view);
+    if config.borrow().bookshelf_view {
+        bookshelf_toggle.set_active(true);
+    } else {
+        list_toggle.set_active(true);
+    }
 
-    sidebar.append(&search);
+    sidebar.append(&search_row);
     sidebar.append(&bulk_bar);
     sidebar.append(&view_mode_stack);
 
@@ -703,34 +806,6 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
         search.connect_stop_search(move |entry| {
             entry.set_text("");
             widgets.column_view.grab_focus();
-        });
-    }
-
-    // Reload.
-    {
-        let state = state.clone();
-        let widgets = widgets.clone();
-        reload_button.connect_clicked(move |_| {
-            let path = state
-                .borrow()
-                .library
-                .as_ref()
-                .map(|l| l.root().to_path_buf());
-            if let Some(path) = path {
-                open_library(&state, &widgets, path);
-            } else {
-                toast(&widgets, "No library open");
-            }
-        });
-    }
-
-    // Open.
-    {
-        let state = state.clone();
-        let widgets = widgets.clone();
-        let config = config.clone();
-        open_button.connect_clicked(move |_| {
-            open_library_picker(&state, &widgets, &config);
         });
     }
 
@@ -1017,36 +1092,34 @@ fn build_no_library_status_page(
     page
 }
 
-/// The main hamburger menu: a hand-built popover (house style — see `popover_button`)
-/// rather than a `gio::Menu` model. With well over a dozen actions, a flat menu model read
-/// as one undifferentiated wall of text; grouped rows with visible section breaks scan far
-/// better, and this is the pattern CLAUDE.md's UI standard calls for once a hamburger has
-/// "more than a handful" of actions (Zerkalo's is the reference). Every row still triggers
-/// the same `win.*` `GAction`s `add_window_actions` registers — only the presentation
-/// changed — except the theme rows, which are built directly so they can also update their
-/// own bold/not-bold state on click (the house-style "name-as-label" toggle idiom, used here
-/// in place of a nested Theme submenu).
-fn build_hamburger_popover(
+/// A row in one of the hand-built popovers that closes the popover and fires a `win.*`
+/// action — so every row reaches the same `GAction`s that `add_window_actions` registers and
+/// the keyboard shortcuts use.
+fn popover_action_row(
+    rows: &gtk4::Box,
+    popover: &gtk4::Popover,
+    label: &str,
+    action: &str,
+) -> gtk4::Button {
+    let row = popover_button(label, false);
+    let popover = popover.clone();
+    let action = action.to_string();
+    row.connect_clicked(move |b| {
+        popover.popdown();
+        let _ = b.activate_action(&action, None);
+    });
+    rows.append(&row);
+    row
+}
+
+/// The library switcher behind the header title: recently opened libraries first (the
+/// common case is hopping between two or three), then New, Open, and Reload from disk.
+fn build_library_popover(
     config: &Rc<RefCell<Config>>,
     state: &Rc<RefCell<AppState>>,
     widgets_slot: &Rc<RefCell<Option<Rc<Widgets>>>>,
 ) -> gtk4::Popover {
-    let (popover, rows) = popover_menu(230);
-
-    let activate_row = |rows: &gtk4::Box, popover: &gtk4::Popover, label: &str, action: &str| {
-        let row = popover_button(label, false);
-        let popover = popover.clone();
-        let action = action.to_string();
-        row.connect_clicked(move |b| {
-            popover.popdown();
-            let _ = b.activate_action(&action, None);
-        });
-        rows.append(&row);
-        row
-    };
-
-    activate_row(&rows, &popover, "New library…", "win.new-library");
-    activate_row(&rows, &popover, "Open library…", "win.open-library");
+    let (popover, rows) = popover_menu(260);
 
     // Quick-switcher: recently opened libraries, most-recent-first, excluding whichever is
     // open right now. Rebuilt every time the popover opens (via `connect_show` below) rather
@@ -1081,7 +1154,7 @@ fn build_hamburger_popover(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("library");
-                let row = popover_button(&format!("Switch to \"{label}\"…"), false);
+                let row = popover_button(label, false);
                 row.set_tooltip_text(Some(&path.display().to_string()));
                 let popover = popover.clone();
                 let state = state.clone();
@@ -1105,138 +1178,40 @@ fn build_hamburger_popover(
     popover.connect_show(move |_| refresh_recent());
 
     rows.append(&popover_separator());
-    activate_row(&rows, &popover, "Add a reference…", "win.add");
-    activate_row(&rows, &popover, "Add by URL…", "win.add-url").set_tooltip_text(Some(
-        "Add a web page from its address — its citation details are read from the page",
+    popover_action_row(&rows, &popover, "New library…", "win.new-library");
+    popover_action_row(&rows, &popover, "Open library…", "win.open-library");
+    popover_action_row(&rows, &popover, "Reload from disk", "win.reload").set_tooltip_text(Some(
+        "Read the library's files again — after changing them in another program",
     ));
-    activate_row(&rows, &popover, "Import…", "win.import").set_tooltip_text(Some(
-        "Bring in a BibTeX (.bib) file, optionally with your Zotero library's collections and notes",
+
+    popover
+}
+
+/// The main menu: only what has no better home. Adding lives behind the header's +, the
+/// library switcher behind the title, notes/people/tasks/tags in the sidebar's Notebook,
+/// saving a search on the star by the search field, and settings and rarely-used library
+/// tools in Preferences. Every old menu action is still registered (`add_window_actions`),
+/// so keyboard shortcuts and other entry points keep working.
+fn build_hamburger_popover() -> gtk4::Popover {
+    let (popover, rows) = popover_menu(230);
+
+    popover_action_row(&rows, &popover, "Import…", "win.import").set_tooltip_text(Some(
+        "Bring in a BibTeX, RIS or CSL-JSON file, optionally with your Zotero library's \
+         collections and notes",
     ));
+    popover_action_row(&rows, &popover, "Export bibliography…", "win.export-bib");
     rows.append(&popover_separator());
-    activate_row(&rows, &popover, "Cite…", "win.cite");
-    activate_row(&rows, &popover, "Export bibliography…", "win.export-bib");
-    rows.append(&popover_separator());
-    activate_row(&rows, &popover, "Manage tags…", "win.tags");
-    activate_row(&rows, &popover, "Find duplicates…", "win.duplicates");
-    rows.append(&popover_separator());
-    activate_row(&rows, &popover, "Backup…", "win.backup-hub").set_tooltip_text(Some(
+    popover_action_row(&rows, &popover, "Find duplicates…", "win.duplicates");
+    popover_action_row(&rows, &popover, "Backup…", "win.backup-hub").set_tooltip_text(Some(
         "Keep your library safe: save a copy, or back it up to GitHub or a WebDAV server",
     ));
-    rows.append(&popover_separator());
-
-    // Everything else, one click away and remembered: tools most people use rarely, or only
-    // once they have a big library.
-    let more_box = gtk4::Box::new(Orientation::Vertical, 2);
-    let more_toggle = popover_button("", false);
-    let more_label = |open: bool| {
-        if open {
-            "More tools  ▴"
-        } else {
-            "More tools  ▾"
-        }
-    };
-    more_toggle.set_label(more_label(config.borrow().show_more_tools));
-    more_box.set_visible(config.borrow().show_more_tools);
-    {
-        let more_box = more_box.clone();
-        let config = config.clone();
-        more_toggle.connect_clicked(move |b| {
-            let open = !more_box.is_visible();
-            more_box.set_visible(open);
-            b.set_label(more_label(open));
-            config.borrow_mut().show_more_tools = open;
-            config.borrow().save();
-        });
-    }
-    rows.append(&more_toggle);
-    activate_row(&more_box, &popover, "New item (by hand)…", "win.new-item");
-    activate_row(&more_box, &popover, "Add PDF…", "win.add-pdf");
-    activate_row(&more_box, &popover, "Add EPUB…", "win.add-epub");
-    activate_row(&more_box, &popover, "Add folder of PDFs…", "win.add-folder");
-    activate_row(&more_box, &popover, "Custom fields…", "win.custom-fields");
-    activate_row(&more_box, &popover, "Columns…", "win.columns").set_tooltip_text(Some(
-        "Show or hide optional spreadsheet columns — Tags, Status, and any custom fields",
-    ));
-    activate_row(&more_box, &popover, "People & ideas…", "win.nodes").set_tooltip_text(Some(
-        "People, places, and other things you can connect your references to",
-    ));
-    activate_row(
-        &more_box,
-        &popover,
-        "Relations map (whole library)…",
-        "win.library-graph",
-    )
-    .set_tooltip_text(Some(
-        "A bird's-eye view of everything connected to everything, plus most-connected/\
-             most-cited rankings",
-    ));
-    activate_row(&more_box, &popover, "Tasks…", "win.tasks");
-    activate_row(
-        &more_box,
-        &popover,
-        "Standalone notes…",
-        "win.standalone-notes",
-    )
-    .set_tooltip_text(Some("Notes that aren't attached to any entry"));
-    activate_row(
-        &more_box,
-        &popover,
-        "Save current search…",
-        "win.save-search",
-    );
-    activate_row(&more_box, &popover, "Move library…", "win.move-library").set_tooltip_text(Some(
-        "Relocate the current library's folder — e.g. onto a different drive",
-    ));
-    activate_row(&more_box, &popover, "Repair search", "win.reindex").set_tooltip_text(Some(
+    popover_action_row(&rows, &popover, "Repair search", "win.reindex").set_tooltip_text(Some(
         "Rebuild the search index from your files — use it if search seems to be missing things",
     ));
-    activate_row(
-        &more_box,
-        &popover,
-        "Rename attachments to citations…",
-        "win.rename-attachments",
-    )
-    .set_tooltip_text(Some(
-        "Rename every stored attachment to \"Author Year - Title.ext\" — useful for \
-         attachments added before this naming existed, or before their entry was identified",
-    ));
-    rows.append(&more_box);
     rows.append(&popover_separator());
-
-    let current = config
-        .borrow()
-        .theme
-        .clone()
-        .unwrap_or_else(|| "system".to_string());
-    let theme_buttons: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
-    for (label, name) in [("System", "system"), ("Light", "light"), ("Dark", "dark")] {
-        let row = popover_button(label, false);
-        if name == current {
-            row.add_css_class("fond-toggle-active");
-        }
-        rows.append(&row);
-        theme_buttons.borrow_mut().push((name.to_string(), row));
-    }
-    for (name, row) in theme_buttons.borrow().iter() {
-        let popover = popover.clone();
-        let name = name.clone();
-        let all = theme_buttons.clone();
-        row.connect_clicked(move |b| {
-            popover.popdown();
-            let _ = b.activate_action("win.theme", Some(&name.to_variant()));
-            for (n, btn) in all.borrow().iter() {
-                if *n == name {
-                    btn.add_css_class("fond-toggle-active");
-                } else {
-                    btn.remove_css_class("fond-toggle-active");
-                }
-            }
-        });
-    }
-    rows.append(&popover_separator());
-
-    activate_row(&rows, &popover, "Keyboard shortcuts", "win.shortcuts");
-    activate_row(&rows, &popover, "About Kartoteka", "win.about");
+    popover_action_row(&rows, &popover, "Preferences", "win.preferences");
+    popover_action_row(&rows, &popover, "Keyboard shortcuts", "win.shortcuts");
+    popover_action_row(&rows, &popover, "About Kartoteka", "win.about");
 
     popover
 }
@@ -1250,6 +1225,7 @@ const SHORTCUT_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Ctrl+O", "Open library…"),
             ("Ctrl+Shift+N", "New library…"),
+            ("F5 or Ctrl+R", "Reload the library from disk"),
         ],
     ),
     (
@@ -1268,7 +1244,10 @@ const SHORTCUT_GROUPS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Help",
-        &[("Ctrl+? or F1", "Keyboard shortcuts (this list)")],
+        &[
+            ("Ctrl+,", "Preferences"),
+            ("Ctrl+? or F1", "Keyboard shortcuts (this list)"),
+        ],
     ),
 ];
 
@@ -1621,11 +1600,147 @@ fn add_window_actions(
         window.add_action(&action);
     }
     {
+        let state = state.clone();
+        let widgets = widgets.clone();
+        let action = gio::SimpleAction::new("reload", None);
+        action.connect_activate(move |_, _| {
+            let path = state
+                .borrow()
+                .library
+                .as_ref()
+                .map(|l| l.root().to_path_buf());
+            if let Some(path) = path {
+                open_library(&state, &widgets, path);
+                toast(&widgets, "Library reloaded from disk");
+            } else {
+                toast(&widgets, "No library open");
+            }
+        });
+        window.add_action(&action);
+    }
+    {
+        let widgets = widgets.clone();
+        let config = config.clone();
+        let action = gio::SimpleAction::new("preferences", None);
+        action.connect_activate(move |_, _| show_preferences(&widgets, &config));
+        window.add_action(&action);
+    }
+    if let Some(app) = window.application() {
+        app.set_accels_for_action("win.reload", &["F5", "<Primary>r"]);
+        app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
+    }
+    {
         let window_for_about = window.clone();
         let action = gio::SimpleAction::new("about", None);
         action.connect_activate(move |_, _| show_about(&window_for_about));
         window.add_action(&action);
     }
+}
+
+/// Preferences (Ctrl+,): the app's settings, and the library-wide tools that change how
+/// things are laid out or stored, which used to sit under the main menu's "More tools".
+/// Each tool row closes Preferences and opens that tool's own dialog.
+fn show_preferences(widgets: &Rc<Widgets>, config: &Rc<RefCell<Config>>) {
+    let dialog = adw::PreferencesDialog::new();
+    dialog.set_title("Preferences");
+    dialog.set_search_enabled(false);
+
+    let page = adw::PreferencesPage::new();
+    page.set_title("General");
+    page.set_icon_name(Some("preferences-system-symbolic"));
+
+    // Appearance.
+    let appearance = adw::PreferencesGroup::new();
+    appearance.set_title("Appearance");
+    let styles = [
+        ("system", "Follow system"),
+        ("light", "Light"),
+        ("dark", "Dark"),
+    ];
+    let style_row = adw::ComboRow::new();
+    style_row.set_title("Style");
+    style_row.set_model(Some(&gtk4::StringList::new(
+        &styles.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+    )));
+    let current = config
+        .borrow()
+        .theme
+        .clone()
+        .unwrap_or_else(|| "system".to_string());
+    let current_index = styles
+        .iter()
+        .position(|(name, _)| *name == current)
+        .unwrap_or(0);
+    style_row.set_selected(current_index as u32);
+    {
+        let window = widgets.window.clone();
+        style_row.connect_selected_notify(move |row| {
+            if let Some((name, _)) = styles.get(row.selected() as usize) {
+                let _ = WidgetExt::activate_action(&window, "win.theme", Some(&name.to_variant()));
+            }
+        });
+    }
+    appearance.add(&style_row);
+    page.add(&appearance);
+
+    let tool_row = |group: &adw::PreferencesGroup, title: &str, subtitle: &str, action: &str| {
+        let row = adw::ActionRow::new();
+        row.set_title(title);
+        row.set_subtitle(subtitle);
+        row.set_activatable(true);
+        row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        let dialog = dialog.clone();
+        let window = widgets.window.clone();
+        let action = action.to_string();
+        row.connect_activated(move |_| {
+            dialog.close();
+            let _ = WidgetExt::activate_action(&window, &action, None);
+        });
+        group.add(&row);
+    };
+
+    // The spreadsheet.
+    let sheet = adw::PreferencesGroup::new();
+    sheet.set_title("Spreadsheet");
+    tool_row(
+        &sheet,
+        "Columns",
+        "Show or hide optional columns: Tags, Status and your custom fields",
+        "win.columns",
+    );
+    tool_row(
+        &sheet,
+        "Custom fields",
+        "Add fields of your own to every entry",
+        "win.custom-fields",
+    );
+    page.add(&sheet);
+
+    // The library on disk.
+    let library = adw::PreferencesGroup::new();
+    library.set_title("Library");
+    tool_row(
+        &library,
+        "Backup",
+        "Save a copy, or back up to GitHub or a WebDAV server, now or automatically",
+        "win.backup-hub",
+    );
+    tool_row(
+        &library,
+        "Move library",
+        "Put this library's folder somewhere else, such as another drive",
+        "win.move-library",
+    );
+    tool_row(
+        &library,
+        "Rename attachments to citations",
+        "Rename every stored file to \"Author Year - Title\"",
+        "win.rename-attachments",
+    );
+    page.add(&library);
+
+    dialog.add(&page);
+    dialog.present(Some(&widgets.window));
 }
 
 fn apply_theme(name: &str) {
@@ -4112,8 +4227,8 @@ fn show_backup_wizard(
                     toast(
                         &widgets,
                         &format!(
-                            "GitHub sign-in has expired ({e}) — sign in again from the \
-                             hamburger menu"
+                            "GitHub sign-in has expired ({e}) — sign in again from \
+                             Backup in the main menu"
                         ),
                     );
                     dialog.close();
@@ -4477,7 +4592,9 @@ fn push_to_github(widgets: &Rc<Widgets>, root: PathBuf) {
         let result = (|| -> Result<(), String> {
             // Keyring read is on this worker thread (secret-service can hang).
             let Some(token) = secret_store::load_github_token() else {
-                return Err("Sign in to GitHub first (menu → Sign in to GitHub)".to_string());
+                return Err(
+                    "Sign in to GitHub first (main menu → Backup → Sign in to GitHub)".to_string(),
+                );
             };
             let vault = fond_vault::Vault::open(&root).map_err(|e| e.to_string())?;
             if vault.remote_url("origin").is_none() {
@@ -4707,6 +4824,7 @@ fn start_auto_backup_timer(
     if let Some(id) = timer.borrow_mut().take() {
         id.remove();
     }
+    update_status_bar(state, widgets);
     let (enabled, minutes) = {
         let c = config.borrow();
         (c.auto_backup_enabled, c.auto_backup_interval_mins.max(1))
@@ -5140,13 +5258,15 @@ fn open_library(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: Path
         s.collection_filter = None;
         s.saved_searches = saved_searches;
     }
-    widgets.subtitle.set_subtitle(&format!(
-        "{} — {count} entries",
+    let _ = count; // shown in the status bar by `refresh_list` → `update_status_bar`
+    widgets.subtitle.set_subtitle(
         path.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("library")
-    ));
-    widgets.status_label.set_text(&path.display().to_string());
+            .unwrap_or("library"),
+    );
+    widgets
+        .status_label
+        .set_tooltip_text(Some(&path.display().to_string()));
     widgets.content_stack.set_visible_child_name("library");
     refresh_collections(state, widgets);
     refresh_list(state, widgets);
@@ -8093,6 +8213,43 @@ fn refresh_list(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
         clear_box(&widgets.detail);
         show_empty_list_hint(state, widgets);
     }
+    update_status_bar(state, widgets);
+}
+
+/// The status bar's left side: how many entries the list is showing (out of how many, when
+/// a search or collection narrows it), and whether automatic backup is on. The library's
+/// folder is the label's tooltip.
+fn update_status_bar(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
+    let s = state.borrow();
+    if s.library.is_none() {
+        widgets.status_label.set_text("No library open");
+        return;
+    }
+    let text = status_bar_text(
+        s.visible.len(),
+        s.entries.len(),
+        widgets.config.borrow().auto_backup_enabled,
+    );
+    widgets.status_label.set_text(&text);
+}
+
+fn status_bar_text(shown: usize, total: usize, auto_backup: bool) -> String {
+    let entries = |n: usize| {
+        if n == 1 {
+            "1 entry".to_string()
+        } else {
+            format!("{n} entries")
+        }
+    };
+    let mut text = if shown == total {
+        entries(total)
+    } else {
+        format!("{shown} of {}", entries(total))
+    };
+    if auto_backup {
+        text.push_str(" · Backing up automatically");
+    }
+    text
 }
 
 /// A friendly stand-in for the (otherwise blank) detail pane when the spreadsheet has no
@@ -12700,6 +12857,17 @@ fn toast(widgets: &Rc<Widgets>, message: &str) {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn status_bar_counts_entries_shown_out_of_the_library() {
+        assert_eq!(status_bar_text(1, 1, false), "1 entry");
+        assert_eq!(status_bar_text(240, 240, false), "240 entries");
+        assert_eq!(status_bar_text(12, 240, false), "12 of 240 entries");
+        assert_eq!(
+            status_bar_text(0, 1, true),
+            "0 of 1 entry · Backing up automatically"
+        );
+    }
 
     #[test]
     fn dropped_paths_are_classified_by_what_can_be_done_with_them() {

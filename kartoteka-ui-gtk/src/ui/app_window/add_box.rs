@@ -18,8 +18,8 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use super::{
-    add_from_url, close_on_escape, reload_current, select_key, show_add_epub, show_add_pdf,
-    show_new_item_dialog, toast, AppState, Widgets,
+    add_from_url, close_on_escape, reload_current, select_key, show_add_epub, show_add_folder,
+    show_add_pdf, show_new_item_dialog, toast, AppState, Widgets,
 };
 use crate::ui::{friendly, worker};
 
@@ -256,8 +256,10 @@ pub(super) fn show(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
     let others = gtk4::Box::new(Orientation::Horizontal, 6);
     let pdf = gtk4::Button::with_label("Add a PDF…");
     let epub = gtk4::Button::with_label("Add an EPUB…");
+    let folder = gtk4::Button::with_label("Add a folder of PDFs…");
     let by_hand = gtk4::Button::with_label("Enter by hand…");
-    for b in [&pdf, &epub, &by_hand] {
+    others.set_homogeneous(false);
+    for b in [&pdf, &epub, &folder, &by_hand] {
         b.add_css_class("flat");
         others.append(b);
     }
@@ -335,6 +337,7 @@ pub(super) fn show(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
             show_add_pdf as fn(&Rc<RefCell<AppState>>, &Rc<Widgets>),
         ),
         (&epub, show_add_epub),
+        (&folder, show_add_folder),
         (&by_hand, show_new_item_dialog),
     ] {
         let dialog = dialog.clone();

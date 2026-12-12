@@ -2,6 +2,22 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [0.30.0] "Tidy Drawer" — 2026-12-12 — A quieter window: one short menu, Preferences, and a Notebook in the sidebar
+
+### Added
+
+- **Preferences** (Ctrl+,, or the main menu). Style (follow system, light or dark) lives here now, with Columns, Custom fields, Backup, Move library and Rename attachments to citations.
+- **A Notebook in the sidebar**, under your collections: Notes, People and ideas, Tasks, Tags and the Relations map are each one click away instead of hidden under "More tools".
+- **A library switcher in the title.** Click the library's name at the top of the window to switch to a recent library, start a new one, open another, or reload this one from disk (F5 or Ctrl+R).
+- **A star beside the search field** saves the current search to the sidebar.
+- **Add a folder of PDFs** from the Add box (+), beside Add a PDF, Add an EPUB and Enter by hand.
+
+### Changed
+
+- **The main menu is down from about 30 rows to 8:** Import, Export bibliography, Find duplicates, Backup, Repair search, Preferences, Keyboard shortcuts and About. Everything that left it has a place above, and every keyboard shortcut still works.
+- **The header is simpler.** The Open and Reload buttons are gone (both are in the library switcher). List and Bookshelf are now a pair of toggles, so you can see which view is on, and the select button uses GNOME's usual selection icon.
+- **The status bar shows how many entries are listed** ("12 of 240 entries" while you search or look at a collection) and says when automatic backup is on. The library's folder is in its tooltip.
+
 ## [0.29.0] "Sorted Deck" — 2026-12-07 — Slides told apart by week and class, and search that finds them
 
 ### Added

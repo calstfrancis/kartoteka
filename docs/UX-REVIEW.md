@@ -46,11 +46,16 @@ fix the first-run view. Not yet addressed.
    from a dropdown before typing anything. Accept anything pasted or dropped: detect DOI,
    arXiv ID, ISBN, URL, BibTeX, PDF/EPUB, or title text. Add Crossref title search and a
    second ISBN source for when OpenLibrary has no match (theology monographs are patchy there).
-2. **Shrink the hamburger menu (about 35 rows) to about 8.** Keep Add, Cite, Collections,
+2. ✔ (0.30.0) **Shrink the hamburger menu (about 35 rows) to about 8.** Done as eight rows plus
+   a Preferences window, a sidebar Notebook and a library switcher in the title; see the
+   0.30.0 changelog entry. Still to do from the 2026-12 review: the entry pane (fields
+   grouped, one row of actions) and a narrow-window layout.
+   Original note: Keep Add, Cite, Collections,
    Backup and Settings. Put Nodes, Relations map, Custom fields, Tasks, Reindex and Columns
    behind an "Advanced" switch. Fold the six backup entries into one Backup dialog. Rename
    jargon: Acquire → Add, Nodes → People & Ideas, Reindex → Repair search.
-3. **Honest backup status in the status bar**, e.g. "Backed up 4 min ago · PDFs not included".
+3. **Honest backup status in the status bar** (0.30.0 shows the entry count and whether
+   automatic backup is on; the time of the last backup is still to do), e.g. "Backed up 4 min ago · PDFs not included".
 4. **Forgiving search.** Match half-typed words and ignore accents (Zerkalo already does);
    show where a hit was found ("PDF p. 14: …context…").
 5. **One-click Zotero switch.** Detect `~/Zotero`, import items, collections, notes and files
@@ -111,7 +116,7 @@ fix the first-run view. Not yet addressed.
 1. **Days:** ✔ scanner fix, ✔ missing detail fields, ✔ export without collections and a full
    style list, ✔ backup disclosure, ✔ wider drop support, ✔ README refresh. Still open from this
    tier: the detail-pane width at the default window size.
-2. **Weeks:** unified Add box, menu consolidation, Backup status, ✔ locators in Kartoteka's
+2. **Weeks:** unified Add box, ✔ menu consolidation, Backup status, ✔ locators in Kartoteka's
    Cite (Zerkalo and Pereplyot still to adopt), Typst annotation export, vault discovery.
 3. **Larger:** Zotero auto-import, "cited but unread" views, search snippets, forward-compatible
    parsing, the Windows question.
