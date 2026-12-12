@@ -54,7 +54,11 @@ flatpak-builder is never run locally by Claude; CI does the build. `./dev-build.
 Cal's, for local dev builds.
 
 - Dev build: `./dev-build.sh` (builds + installs locally; does not publish).
-- Release: `./publish-flatpak.sh <version>` — as of 2026-08-20, this just pushes the commit
+- Release (since 2026-12-12): push a version-bump commit to `main`. Once CI passes on it,
+  `release-flatpak.yml` sees that the version in `kartoteka-ui-gtk/Cargo.toml` has no tag yet,
+  tags the commit `v<version>` itself and publishes it, so no tag push is needed. Commits that
+  don't change the version do nothing there.
+- Release by hand: `./publish-flatpak.sh <version>` — as of 2026-08-20, this just pushes the commit
   and tag; `.github/workflows/release-flatpak.yml` does the actual build, GPG-sign, and
   publish to the OSTree repo (same CI-published pattern as Zerkalo — see the repo root's
   `RELEASE-CI-SETUP.md` for the one-time secrets setup this needs, and `CLAUDE.md`'s
