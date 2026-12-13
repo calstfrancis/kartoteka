@@ -2,6 +2,10 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [0.30.1] "Self-Starter" — 2026-12-13 — Maintenance release
+
+- **No changes to the app itself.** The screenshots shown in GNOME Software and other app stores are refreshed to show the 0.30.0 window, and the build tooling is updated. Releases now publish themselves once a new version reaches the main branch.
+
 ## [0.30.0] "Tidy Drawer" — 2026-12-12 — A quieter window: one short menu, Preferences, and a Notebook in the sidebar
 
 ### Added

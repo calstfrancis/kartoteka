@@ -45,6 +45,12 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.30.1" date="2026-12-13">
+      <description>
+        <p>0.30.1 "Self-Starter" — A maintenance release with no changes to the app itself.
+        The screenshots now show the 0.30.0 window, and the build tooling is updated.</p>
+      </description>
+    </release>
     <release version="0.30.0" date="2026-12-12">
       <description>
         <p>0.30.0 "Tidy Drawer" — A quieter window. The main menu is down to eight rows, and a
