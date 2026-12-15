@@ -128,6 +128,13 @@ impl Vault {
         Ok(oid.to_string())
     }
 
+    /// When the newest commit on HEAD was made, in seconds since the Unix epoch — `None` for a
+    /// repository with no commits yet. Kartoteka shows it as the library's last backup.
+    pub fn last_commit_time(&self) -> Option<i64> {
+        let commit = self.repo.head().ok()?.peel_to_commit().ok()?;
+        Some(commit.time().seconds())
+    }
+
     /// The URL of a named remote, if it exists.
     pub fn remote_url(&self, name: &str) -> Option<String> {
         self.repo

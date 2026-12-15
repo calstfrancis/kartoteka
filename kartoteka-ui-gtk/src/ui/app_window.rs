@@ -1,7 +1,7 @@
 //! The main application window: a sidebar list of entries with a live filter, and a detail
 //! pane showing the selected entry's YAML and note. All data comes from `fond-bib`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -81,6 +81,9 @@ pub(crate) struct AppState {
     /// bulk action's completion, but *not* on an ordinary list refresh — an edit elsewhere
     /// shouldn't silently drop an in-progress bulk selection.
     bulk_selected: HashSet<String>,
+    /// When the library's newest commit (its last backup) was made, in Unix seconds — `None`
+    /// before the first, or when the library isn't a git repository. Shown in the status bar.
+    last_backup: Option<i64>,
 }
 
 struct Widgets {
@@ -243,6 +246,82 @@ fn add_dropped_path(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: 
     true
 }
 
+/// Which pane a narrow window shows: it has room for one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NarrowPage {
+    Sidebar,
+    List,
+    Entry,
+}
+
+/// The narrow-window layout. Below the window's breakpoint the collections sidebar, the list
+/// and the entry each take the whole window in turn, moved between with a back button (from
+/// an entry) and a sidebar toggle (from the list); above it all three show side by side.
+struct NarrowNav {
+    narrow: Rc<Cell<bool>>,
+    page: Cell<NarrowPage>,
+    collections: gtk4::Box,
+    /// Holds the list and the entry; hidden with both, so the collections fill the window.
+    list_and_entry: gtk4::Paned,
+    list: gtk4::Box,
+    entry: gtk4::ScrolledWindow,
+    back: gtk4::Button,
+    sidebar_toggle: gtk4::ToggleButton,
+    /// List / Shelf: no room for it in a narrow header.
+    view_switch: gtk4::Box,
+    /// The spreadsheet keeps only title, author and year when narrow.
+    column_view: gtk4::ColumnView,
+    /// The entry pane's contents, given smaller margins when narrow.
+    entry_content: gtk4::Box,
+}
+
+impl NarrowNav {
+    fn show(&self) {
+        let narrow = self.narrow.get();
+        let page = self.page.get();
+        self.collections
+            .set_visible(!narrow || page == NarrowPage::Sidebar);
+        self.list_and_entry
+            .set_visible(!narrow || page != NarrowPage::Sidebar);
+        self.list.set_visible(!narrow || page == NarrowPage::List);
+        self.entry.set_visible(!narrow || page == NarrowPage::Entry);
+        self.back.set_visible(narrow && page == NarrowPage::Entry);
+        self.sidebar_toggle
+            .set_visible(narrow && page != NarrowPage::Entry);
+        self.sidebar_toggle
+            .set_active(narrow && page == NarrowPage::Sidebar);
+        self.view_switch.set_visible(!narrow);
+        let margin = if narrow { 10 } else { 18 };
+        self.entry_content.set_margin_start(margin);
+        self.entry_content.set_margin_end(margin);
+        if narrow {
+            for id in ["key", "files", "container", "tags", "status"] {
+                if let Some(col) = column_by_id(&self.column_view, id) {
+                    col.set_visible(false);
+                }
+            }
+        } else {
+            // The optional columns are put back from the config when the window widens.
+            for id in ["key", "files"] {
+                if let Some(col) = column_by_id(&self.column_view, id) {
+                    col.set_visible(true);
+                }
+            }
+        }
+    }
+
+    fn go(&self, page: NarrowPage) {
+        self.page.set(page);
+        self.show();
+    }
+
+    fn go_if_narrow(&self, page: NarrowPage) {
+        if self.narrow.get() {
+            self.go(page);
+        }
+    }
+}
+
 pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     let state = Rc::new(RefCell::new(AppState::default()));
     let config = Rc::new(RefCell::new(config));
@@ -327,6 +406,19 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     library_button.add_css_class("flat");
     library_button.set_popover(Some(&build_library_popover(&config, &state, &widgets_slot)));
     header.set_title_widget(Some(&library_button));
+
+    // Narrow windows only (see `NarrowNav`): back from an entry to the list, and the
+    // collections sidebar in and out.
+    let narrow_back = gtk4::Button::from_icon_name("go-previous-symbolic");
+    narrow_back.set_tooltip_text(Some("Back to the list"));
+    narrow_back.set_visible(false);
+    header.pack_start(&narrow_back);
+    let narrow_sidebar = gtk4::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Collections")
+        .visible(false)
+        .build();
+    header.pack_start(&narrow_sidebar);
 
     let add_button = gtk4::Button::from_icon_name("list-add-symbolic");
     add_button.set_tooltip_text(Some("Add a reference — paste a DOI, link, ISBN or title"));
@@ -610,6 +702,8 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     detail_scroll.set_hexpand(true);
     detail_scroll.set_vexpand(true);
     detail_scroll.add_css_class("fond-view");
+    // The entry fits the pane's width (fields wrap or shrink) rather than scrolling sideways.
+    detail_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
 
     let inner_paned = gtk4::Paned::new(Orientation::Horizontal);
     inner_paned.set_start_child(Some(&sidebar));
@@ -628,10 +722,15 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     paned.set_resize_start_child(false);
     paned.set_position(config.borrow().collections_pane_position.unwrap_or(190));
 
+    let narrow = Rc::new(Cell::new(false));
     {
         let config = config.clone();
         let schedule_config_save = schedule_config_save.clone();
+        let narrow = narrow.clone();
         paned.connect_position_notify(move |p| {
+            if narrow.get() {
+                return;
+            }
             config.borrow_mut().collections_pane_position = Some(p.position());
             schedule_config_save();
         });
@@ -639,7 +738,11 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     {
         let config = config.clone();
         let schedule_config_save = schedule_config_save.clone();
+        let narrow = narrow.clone();
         inner_paned.connect_position_notify(move |p| {
+            if narrow.get() {
+                return;
+            }
             config.borrow_mut().detail_pane_position = Some(p.position());
             schedule_config_save();
         });
@@ -652,6 +755,9 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
     let content_stack = gtk4::Stack::new();
     content_stack.add_named(&empty_status, Some("empty"));
     content_stack.add_named(&paned, Some("library"));
+    // Sized by the page showing, so the welcome page's width doesn't hold a narrow window
+    // wider than the library needs.
+    content_stack.set_hhomogeneous(false);
     content_stack.set_visible_child_name("empty");
     toolbar_view.set_content(Some(&content_stack));
 
@@ -702,6 +808,109 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
         custom_columns: custom_columns.clone(),
     });
     *widgets_slot.borrow_mut() = Some(widgets.clone());
+
+    // Keep "Backed up 4 min ago" current.
+    {
+        let state = state.clone();
+        let widgets = widgets.clone();
+        glib::timeout_add_seconds_local(60, move || {
+            refresh_last_backup(&state, &widgets);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // Narrow windows (a phone, a tiled half of a small screen): one pane at a time —
+    // collections, the list, or the entry — instead of three side by side.
+    let nav = Rc::new(NarrowNav {
+        narrow: narrow.clone(),
+        page: Cell::new(NarrowPage::List),
+        collections: collections_box.clone(),
+        list_and_entry: inner_paned.clone(),
+        list: sidebar.clone(),
+        entry: detail_scroll.clone(),
+        back: narrow_back.clone(),
+        sidebar_toggle: narrow_sidebar.clone(),
+        view_switch: view_switch.clone(),
+        column_view: column_view.clone(),
+        entry_content: widgets.detail.clone(),
+    });
+    window.set_size_request(360, 294);
+    let breakpoint = adw::Breakpoint::new(
+        adw::BreakpointCondition::parse("max-width: 860sp").expect("a valid breakpoint condition"),
+    );
+    {
+        let nav = nav.clone();
+        breakpoint.connect_apply(move |_| {
+            nav.narrow.set(true);
+            nav.show();
+        });
+    }
+    {
+        let nav = nav.clone();
+        let config = config.clone();
+        let paned = paned.clone();
+        let inner_paned = inner_paned.clone();
+        breakpoint.connect_unapply(move |_| {
+            nav.narrow.set(false);
+            nav.show();
+            // Back to the three panes as they were before the window narrowed.
+            let config = config.borrow();
+            apply_column_visibility(&nav.column_view, &config);
+            paned.set_position(config.collections_pane_position.unwrap_or(190));
+            inner_paned.set_position(config.detail_pane_position.unwrap_or(640));
+        });
+    }
+    window.add_breakpoint(breakpoint);
+    {
+        let nav = nav.clone();
+        narrow_back.connect_clicked(move |_| nav.go(NarrowPage::List));
+    }
+    {
+        let nav = nav.clone();
+        narrow_sidebar.connect_toggled(move |t| {
+            let on_sidebar = nav.page.get() == NarrowPage::Sidebar;
+            if t.is_active() && !on_sidebar {
+                nav.go(NarrowPage::Sidebar);
+            } else if !t.is_active() && on_sidebar {
+                nav.go(NarrowPage::List);
+            }
+        });
+    }
+    // Choosing a collection (or All entries) opens its list.
+    {
+        let nav = nav.clone();
+        collections_listbox.connect_row_activated(move |_, _| nav.go_if_narrow(NarrowPage::List));
+    }
+    // Clicking an entry, in the list or on the shelf, opens it. Watched in the capture phase
+    // without claiming the click, so the row still selects as usual; the page changes once it
+    // has. Not while ticking entries to act on several at once.
+    for view in [
+        column_view.clone().upcast::<gtk4::Widget>(),
+        bookshelf_view.scroller.clone().upcast(),
+    ] {
+        let nav = nav.clone();
+        let bulk_toggle = bulk_toggle.clone();
+        let view_for_pick = view.clone();
+        let click = gtk4::GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        click.connect_pressed(move |_gesture, _n, x, y| {
+            if !nav.narrow.get() || bulk_toggle.is_active() {
+                return;
+            }
+            let picked = view_for_pick.pick(x, y, gtk4::PickFlags::DEFAULT);
+            if picked.and_then(row_key_at).is_none() {
+                return;
+            }
+            let nav = nav.clone();
+            glib::idle_add_local_once(move || nav.go_if_narrow(NarrowPage::Entry));
+        });
+        view.add_controller(click);
+    }
+    {
+        let nav = nav.clone();
+        column_view.connect_activate(move |_, _| nav.go_if_narrow(NarrowPage::Entry));
+    }
 
     // Collection selection → set the filter and refresh the list. Resolved from data
     // attached to the row itself (`refresh_collections`/`collection_row`) rather than its
@@ -4921,11 +5130,13 @@ fn run_auto_backup(
         let _ = sender.send(result);
     });
 
+    let state = state.clone();
     let widgets = widgets.clone();
     receiver.attach(move |result| {
         if let Err(e) = result {
             toast(&widgets, &format!("Automatic backup: {e}"));
         }
+        refresh_last_backup(&state, &widgets);
         glib::ControlFlow::Break
     });
 }
@@ -5270,6 +5481,7 @@ fn open_library(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: Path
     widgets.content_stack.set_visible_child_name("library");
     refresh_collections(state, widgets);
     refresh_list(state, widgets);
+    refresh_last_backup(state, widgets);
 }
 
 /// Pick an existing folder and open it as a library — the shared behaviour behind both the
@@ -6834,6 +7046,7 @@ fn membership_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, key: 
             toast(&widgets, "Collections updated");
             dialog.close();
             refresh_list(&state, &widgets);
+            select_key(&state, &widgets, &key);
         });
     }
     dialog.present();
@@ -8225,15 +8438,56 @@ fn update_status_bar(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
         widgets.status_label.set_text("No library open");
         return;
     }
+    let backed_up_secs_ago = s.last_backup.map(|t| glib::real_time() / 1_000_000 - t);
     let text = status_bar_text(
         s.visible.len(),
         s.entries.len(),
         widgets.config.borrow().auto_backup_enabled,
+        backed_up_secs_ago,
     );
     widgets.status_label.set_text(&text);
 }
 
-fn status_bar_text(shown: usize, total: usize, auto_backup: bool) -> String {
+/// Re-read when the library was last backed up (its newest commit) and show it. Cheap —
+/// opening the repository reads a few small files — so it runs on the main thread: on open,
+/// after an automatic backup, and once a minute (which also picks up a backup made some other
+/// way, like the GitHub dialog or git itself).
+fn refresh_last_backup(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
+    let root = match state.borrow().library.as_ref() {
+        Some(library) => library.root().to_path_buf(),
+        None => return,
+    };
+    let last = fond_vault::Vault::open(&root)
+        .ok()
+        .and_then(|vault| vault.last_commit_time());
+    state.borrow_mut().last_backup = last;
+    update_status_bar(state, widgets);
+}
+
+/// How long ago the last backup was, for the status bar: "Backed up 4 min ago".
+fn backup_age_text(secs_ago: i64) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    let ago = match secs_ago {
+        s if s < MINUTE => return "Backed up just now".to_string(),
+        s if s < HOUR => format!("{} min", s / MINUTE),
+        s if s < 2 * HOUR => "1 hour".to_string(),
+        s if s < DAY => format!("{} hours", s / HOUR),
+        s if s < 2 * DAY => return "Backed up yesterday".to_string(),
+        s => format!("{} days", s / DAY),
+    };
+    format!("Backed up {ago} ago")
+}
+
+/// The status bar's text: how many entries show, and when the library was last backed up
+/// (or, before its first backup, that automatic backups are on).
+fn status_bar_text(
+    shown: usize,
+    total: usize,
+    auto_backup: bool,
+    backed_up_secs_ago: Option<i64>,
+) -> String {
     let entries = |n: usize| {
         if n == 1 {
             "1 entry".to_string()
@@ -8246,8 +8500,13 @@ fn status_bar_text(shown: usize, total: usize, auto_backup: bool) -> String {
     } else {
         format!("{shown} of {}", entries(total))
     };
-    if auto_backup {
-        text.push_str(" · Backing up automatically");
+    match backed_up_secs_ago {
+        Some(secs) => {
+            text.push_str(" · ");
+            text.push_str(&backup_age_text(secs));
+        }
+        None if auto_backup => text.push_str(" · Backing up automatically"),
+        None => {}
     }
     text
 }
@@ -8799,6 +9058,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     title_entry.set_has_frame(false);
     title_entry.set_hexpand(true);
     b.append(&title_entry);
+    // Who, when and what kind, in one line under the title: filled in once the kind is known
+    // (below) and kept current by `save_citation`.
+    let byline = gtk4::Label::new(None);
+    byline.add_css_class("fond-byline");
+    byline.add_css_class("dim-label");
+    byline.set_xalign(0.0);
+    byline.set_wrap(true);
+    b.append(&byline);
     b.append(&citation_key_row(state, widgets, &key));
 
     // Type choices: the shared kinds list (`fond_bib::item_kind`), plus the entry's own type
@@ -8843,11 +9110,38 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     // Series, edition, short titles, original publication, extra identifiers, archive data,
     // abstract — `more_fields.rs`. Built here so `save_citation` can read it back.
     let current_kind = kind_at(current_choice as u32);
+    byline.set_text(&entry_byline(
+        &current_fields.creators,
+        &current_fields.year,
+        &kind_label(current_kind, &current_fields.entry_type),
+    ));
+    // The Creators row's one-line summary (the full editor opens beneath it).
+    let creators_summary_label = gtk4::Label::new(None);
+    creators_summary_label.set_xalign(0.0);
+    creators_summary_label.set_wrap(true);
+    creators_summary_label.set_max_width_chars(60);
+    let show_creators_summary = {
+        let label = creators_summary_label.clone();
+        move |creators: &[fond_bib::Creator]| {
+            let summary = creators_summary(creators);
+            label.set_text(if summary.is_empty() {
+                "None yet"
+            } else {
+                &summary
+            });
+            if summary.is_empty() {
+                label.add_css_class("dim-label");
+            } else {
+                label.remove_css_class("dim-label");
+            }
+        }
+    };
+    show_creators_summary(&current_fields.creators);
     let is_slides = current_kind.is_some_and(|k| k.id == "slides");
     let more = more_fields::MoreFields::new(
         &for_more_fields(&current_fields, current_kind),
         &current_record,
-        labeled,
+        field_cell,
     );
     let publisher_entry = gtk4::Entry::builder()
         .text(&current_fields.publisher)
@@ -8936,6 +9230,8 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         let runtime_entry = runtime_entry.clone();
         let week_entry = week_entry.clone();
         let more = more.clone();
+        let byline = byline.clone();
+        let show_creators_summary = show_creators_summary.clone();
         Rc::new(move || {
             let current = current_fields_cell.borrow().clone();
             let typed_runtime = runtime_entry.text().trim().to_string();
@@ -9048,7 +9344,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             match result {
                 Some(Ok(())) => {
                     rebuild_index_silent(&state);
-                    more.show_values(&for_more_fields(&edited, kind_at(type_drop.selected())));
+                    let kind = kind_at(type_drop.selected());
+                    more.show_values(&for_more_fields(&edited, kind));
+                    byline.set_text(&entry_byline(
+                        &edited.creators,
+                        &edited.year,
+                        &kind_label(kind, &edited.entry_type),
+                    ));
+                    show_creators_summary(&edited.creators);
                     *current_fields_cell.borrow_mut() = edited;
                     update_entry_summary_in_place(&state, &widgets, &key);
                 }
@@ -9151,21 +9454,6 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     };
     let pdf_attachment = readable_attachment_of(ReaderAttachmentKind::Pdf);
     let epub_attachment = readable_attachment_of(ReaderAttachmentKind::Epub);
-    // Still untyped: used only for "Open externally", which works for any file type via the
-    // system file launcher and shouldn't be limited to PDF/EPUB.
-    let present_any_attachment = note.as_ref().and_then(|n| {
-        n.frontmatter.attachments.iter().find_map(|att| {
-            let hex = att
-                .hash
-                .split_once(':')
-                .map(|(_, h)| h)
-                .unwrap_or(&att.hash);
-            let path = library.attachment_blob_path(hex);
-            path.exists()
-                .then(|| (path, att.filename.clone(), att.hash.clone()))
-        })
-    });
-
     let doi = (!current_fields.doi.is_empty()).then(|| current_fields.doi.clone());
 
     // Action row: a bounded primary set — the PDF action (Read/Find PDF, contextual), Edit,
@@ -9213,6 +9501,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 };
                 open_via_pereplyot(&window, vault_root, &key, &path, &filename, &title);
             });
+            read_button.add_css_class("suggested-action");
             actions.append(&read_button);
         }
         (None, Some((path, filename))) => {
@@ -9239,6 +9528,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 };
                 open_via_pereplyot(&window, vault_root, &key, &path, &filename, &title);
             });
+            read_button.add_css_class("suggested-action");
             actions.append(&read_button);
         }
         (Some((pdf_path, pdf_filename)), Some((epub_path, epub_filename))) => {
@@ -9299,6 +9589,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             rows.append(&row);
 
             read_button.set_popover(Some(&popover));
+            read_button.add_css_class("suggested-action");
             actions.append(&read_button);
         }
         (None, None) => {
@@ -9310,6 +9601,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 let key = key.clone();
                 find_button
                     .connect_clicked(move |_| find_pdf_unpaywall(&state, &widgets, &key, &doi));
+                find_button.add_css_class("suggested-action");
                 actions.append(&find_button);
             }
         }
@@ -9333,11 +9625,17 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             child_count + usize::from(has_primary)
         })
     };
-    let edit_button = gtk4::Button::with_label(&if note_count > 0 {
-        format!("Edit note… ({note_count})")
-    } else {
-        "Edit note…".to_string()
-    });
+    let edit_button = gtk4::Button::new();
+    {
+        let content = gtk4::Box::new(Orientation::Horizontal, 6);
+        content.append(&gtk4::Label::new(Some("Notes")));
+        if note_count > 0 {
+            let badge = gtk4::Label::new(Some(&note_count.to_string()));
+            badge.add_css_class("fond-count-badge");
+            content.append(&badge);
+        }
+        edit_button.set_child(Some(&content));
+    }
     edit_button.set_tooltip_text(Some(
         "Edit this entry's notes: reading progress, citation preferences, tasks, and prose",
     ));
@@ -9379,35 +9677,13 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         .flatten()
         .map(|ai| ai.keywords)
         .unwrap_or_default();
-    let more_button = gtk4::MenuButton::builder().label("More").build();
+    let more_button = gtk4::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("More for this entry")
+        .build();
+    more_button.update_property(&[gtk4::accessible::Property::Label("More for this entry")]);
     {
         let (popover, rows) = popover_menu(210);
-
-        let row = popover_button("Collections…", false);
-        {
-            let popover = popover.clone();
-            let state = state.clone();
-            let widgets = widgets.clone();
-            let key = key.clone();
-            row.connect_clicked(move |_| {
-                popover.popdown();
-                membership_dialog(&state, &widgets, &key);
-            });
-        }
-        rows.append(&row);
-
-        let row = popover_button("Relations…", false);
-        {
-            let popover = popover.clone();
-            let state = state.clone();
-            let widgets = widgets.clone();
-            let key = key.clone();
-            row.connect_clicked(move |_| {
-                popover.popdown();
-                relations_dialog(&state, &widgets, &key);
-            });
-        }
-        rows.append(&row);
 
         let row = popover_button("Relations map… (prototype)", false);
         row.set_tooltip_text(Some(
@@ -9425,50 +9701,6 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             });
         }
         rows.append(&row);
-
-        if has_annotations {
-            {
-                let row = popover_button("Annotations…", false);
-                row.set_tooltip_text(Some("Review, jump to, or delete highlights"));
-                let popover = popover.clone();
-                let state = state.clone();
-                let widgets = widgets.clone();
-                let key = key.clone();
-                let title = title_text.to_string();
-                // Pereplyot's own Annotations dialog, via `--annotations` — one PDF or EPUB per
-                // launch, the PDF when both are attached.
-                let blob = pdf_attachment
-                    .as_ref()
-                    .or(epub_attachment.as_ref())
-                    .map(|(path, _filename)| path.clone());
-                let vault_root = state
-                    .borrow()
-                    .library
-                    .as_ref()
-                    .map(|l| l.root().to_path_buf());
-                row.connect_clicked(move |_| {
-                    popover.popdown();
-                    let Some(vault_root) = &vault_root else {
-                        return;
-                    };
-                    let Some(blob) = &blob else {
-                        toast(&widgets, "Attach the PDF or EPUB to review its annotations");
-                        return;
-                    };
-                    let launched = spawn_pereplyot(&[
-                        format!("--vault={}", vault_root.display()),
-                        format!("--key={key}"),
-                        format!("--title={title}"),
-                        "--annotations".to_string(),
-                        blob.display().to_string(),
-                    ]);
-                    if !launched {
-                        toast(&widgets, "Install Pereplyot to review annotations");
-                    }
-                });
-                rows.append(&row);
-            }
-        }
 
         if !ai_keywords.is_empty() {
             let row = popover_button("AI keywords…", false);
@@ -9542,26 +9774,6 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
 
         rows.append(&popover_separator());
 
-        if let Some((path, filename, _)) = present_any_attachment.clone() {
-            let row = popover_button("Open externally", false);
-            let popover = popover.clone();
-            let window = widgets.window.clone();
-            row.connect_clicked(move |_| {
-                popover.popdown();
-                open_pdf(&window, &path, &filename);
-            });
-            rows.append(&row);
-        }
-        if let Some(doi) = doi.clone() {
-            let row = popover_button("Open DOI", false);
-            let popover = popover.clone();
-            let window = widgets.window.clone();
-            row.connect_clicked(move |_| {
-                popover.popdown();
-                open_uri(&window, &format!("https://doi.org/{doi}"));
-            });
-            rows.append(&row);
-        }
         {
             let row = popover_button("Google Scholar", false);
             let popover = popover.clone();
@@ -9601,89 +9813,168 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
 
         more_button.set_popover(Some(&popover));
     }
+    let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    actions.append(&spacer);
     actions.append(&more_button);
     b.append(&actions);
 
-    let fields = gtk4::Box::new(Orientation::Vertical, 4);
-    fields.set_margin_top(8);
-    // Rows that are bookkeeping rather than part of the citation itself ("Used in", …) —
-    // tucked behind a collapsed disclosure so the card stays clean. The citation key is NOT
-    // one of them: it is shown directly under the title (`citation_key_row`).
-    let details_fields = gtk4::Box::new(Orientation::Vertical, 4);
+    // The fields, grouped into cards under short headings: the source itself, then the
+    // reader's own state, then files, links and the note. Every field still edits in place
+    // (see `save_citation` above); the citation key sits under the title.
+    b.append(&group_heading("Source", None));
+    let source = field_card();
+    source.append(&field_cell("Kind of work", &type_drop));
 
-    // Structured fields from the entry — editable in place (see `save_citation` above).
-    // The citation key is read-only (derived, not a field to edit) and shown under the title.
-    fields.append(&labeled("Type", &type_drop));
-    fields.append(&labeled("Creator(s)", &creator_editor.widget));
-    fields.append(&labeled("Date", &year_entry));
+    // Creators: one line naming them, with the full editor (roles, order, initials, …) a
+    // click away — open from the start when there's nobody yet, so there's nothing to sum up.
+    let creators_row = gtk4::Box::new(Orientation::Horizontal, 6);
+    creators_summary_label.set_hexpand(true);
+    creators_row.append(&creators_summary_label);
+    let creators_toggle = gtk4::ToggleButton::with_label("Edit");
+    creators_toggle.add_css_class("flat");
+    creators_toggle.set_valign(gtk4::Align::Center);
+    creators_toggle.set_tooltip_text(Some("Add, remove or reorder creators and their roles"));
+    creators_row.append(&creators_toggle);
+    let creators_revealer = gtk4::Revealer::new();
+    creators_revealer.set_child(Some(&creator_editor.widget));
+    {
+        let revealer = creators_revealer.clone();
+        creators_toggle.connect_toggled(move |t| {
+            revealer.set_reveal_child(t.is_active());
+            t.set_label(if t.is_active() { "Done" } else { "Edit" });
+        });
+    }
+    creators_toggle.set_active(current_fields.creators.is_empty());
+    let creators_cell = field_cell("Creators", &creators_row);
+    creators_cell.append(&creators_revealer);
+    source.append(&creators_cell);
+    source.append(&field_cell("Date", &year_entry));
 
     // "Published in" + volume/issue/pages: shown for the kinds of work that sit inside
     // another (articles, chapters, papers, episodes, …) and whenever any of them already has
     // a value, so a book's card stays short without ever hiding data. For an episode the
     // container is its show, and the numbers give way to the running time.
-    let part_rows = gtk4::Box::new(Orientation::Vertical, 4);
-    let container_row = labeled("Published in", &container_entry);
+    let container_row = field_cell("Published in", &container_entry);
     let container_caption = container_row
         .first_child()
         .and_downcast::<gtk4::Label>()
-        .expect("labeled() starts with its caption");
-    part_rows.append(&container_row);
-    let numbers = gtk4::Box::new(Orientation::Horizontal, 8);
+        .expect("field_cell() starts with its caption");
+    source.append(&container_row);
+    let numbers = gtk4::Box::new(Orientation::Horizontal, 12);
+    numbers.add_css_class("fond-field-cell");
     for (caption, entry) in [
         ("Volume", &volume_entry),
         ("Issue", &issue_entry),
         ("Pages", &pages_entry),
     ] {
-        let cell = labeled(caption, entry);
+        entry.set_width_chars(4);
+        let cell = field_cell(caption, entry);
         cell.set_hexpand(true);
         numbers.append(&cell);
     }
-    part_rows.append(&numbers);
-    let interviewer_row = labeled("Interviewer", &interviewer_entry);
-    part_rows.append(&interviewer_row);
-    let runtime_row = labeled("Running time", &runtime_entry);
-    part_rows.append(&runtime_row);
-    let week_row = labeled("Week or class", &week_entry);
-    part_rows.append(&week_row);
-    let publisher_row = labeled("Publisher", &publisher_entry);
-    let location_row = labeled("Location", &location_entry);
+    source.append(&numbers);
+    let interviewer_row = field_cell("Interviewer", &interviewer_entry);
+    source.append(&interviewer_row);
+    let runtime_row = field_cell("Running time", &runtime_entry);
+    source.append(&runtime_row);
+    let week_row = field_cell("Week or class", &week_entry);
+    source.append(&week_row);
+    more.series.widget.add_css_class("fond-field-cell");
+    more.series.widget.set_spacing(12);
+    source.append(&more.series.widget);
+    let publisher_row = field_cell("Publisher", &publisher_entry);
+    source.append(&publisher_row);
+    let location_row = field_cell("Location", &location_entry);
+    source.append(&location_row);
+    // The DOI, with a button beside it to open it (this used to sit in the entry's menu).
+    let doi_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    doi_entry.set_has_frame(false);
+    doi_entry.set_hexpand(true);
+    doi_box.append(&doi_entry);
+    let open_doi = gtk4::Button::from_icon_name("web-browser-symbolic");
+    open_doi.add_css_class("flat");
+    open_doi.set_valign(gtk4::Align::Center);
+    open_doi.set_tooltip_text(Some("Open this DOI at doi.org"));
+    open_doi.update_property(&[gtk4::accessible::Property::Label("Open DOI")]);
+    open_doi.set_sensitive(!doi_entry.text().trim().is_empty());
+    {
+        let window = widgets.window.clone();
+        let doi_entry = doi_entry.clone();
+        open_doi.connect_clicked(move |_| {
+            let doi = doi_entry.text().trim().to_string();
+            if !doi.is_empty() {
+                open_uri(&window, &format!("https://doi.org/{doi}"));
+            }
+        });
+    }
+    {
+        let open_doi = open_doi.clone();
+        doi_entry.connect_changed(move |e| open_doi.set_sensitive(!e.text().trim().is_empty()));
+    }
+    doi_box.append(&open_doi);
+    let doi_row = field_cell("DOI", &doi_box);
+    source.append(&doi_row);
+    let isbn_row = field_cell("ISBN", &isbn_entry);
+    source.append(&isbn_row);
+    let url_row = field_cell("URL", &url_entry);
+    source.append(&url_row);
+    for cell in more.cells() {
+        source.append(&cell);
+    }
+    let toggle_cell = gtk4::Box::new(Orientation::Horizontal, 0);
+    toggle_cell.add_css_class("fond-field-cell");
+    toggle_cell.add_css_class("fond-field-toggle");
+    more.toggle.set_hexpand(true);
+    toggle_cell.append(&more.toggle);
+    source.append(&toggle_cell);
+    b.append(&source);
+
     let show_rows_for: Rc<dyn Fn(u32)> = {
         let publisher_row = publisher_row.clone();
         let publisher_entry = publisher_entry.clone();
         let location_row = location_row.clone();
         let location_entry = location_entry.clone();
-        let part_rows = part_rows.clone();
+        let container_row = container_row.clone();
         let numbers = numbers.clone();
+        let interviewer_row = interviewer_row.clone();
+        let runtime_row = runtime_row.clone();
+        let week_row = week_row.clone();
         let container_entry = container_entry.clone();
         let volume_entry = volume_entry.clone();
         let issue_entry = issue_entry.clone();
         let pages_entry = pages_entry.clone();
         let runtime_entry = runtime_entry.clone();
+        let identifiers = [
+            (doi_row.clone(), doi_entry.clone(), Identifier::Doi),
+            (isbn_row.clone(), isbn_entry.clone(), Identifier::Isbn),
+            (url_row.clone(), url_entry.clone(), Identifier::Url),
+        ];
         let kind_at = kind_at.clone();
         let more = more.clone();
         let config = widgets.config.clone();
         Rc::new(move |selected: u32| {
             let kind = kind_at(selected);
-            more.update_visibility(kind, config.borrow().show_all_fields);
+            let show_all = config.borrow().show_all_fields;
+            more.update_visibility(kind, show_all);
             let is_media = kind.is_some_and(|k| k.is_media);
             let has_numbers = [&volume_entry, &issue_entry, &pages_entry]
                 .iter()
                 .any(|e| !e.text().is_empty());
             let has_values = has_numbers || !container_entry.text().is_empty();
-            part_rows.set_visible(
-                has_values
-                    || is_media
-                    || !runtime_entry.text().is_empty()
-                    || kind.is_some_and(|k| k.has_container),
-            );
+            let shows_part = has_values
+                || is_media
+                || !runtime_entry.text().is_empty()
+                || kind.is_some_and(|k| k.has_container);
+            container_row.set_visible(shows_part);
             // A recording's or an event's (slides, a talk) numbers would only print as a
             // stray "Vol." or "no.", so they stay out of the way unless one is filled in.
             let is_event = kind.is_some_and(|k| k.is_event());
-            numbers.set_visible(!(is_media || is_event) || has_numbers);
+            numbers.set_visible(shows_part && (!(is_media || is_event) || has_numbers));
             container_caption.set_text(kind.map_or("Published in", |k| k.container_label));
-            interviewer_row.set_visible(kind.is_some_and(|k| k.label == "Interview"));
-            runtime_row.set_visible(is_media || !runtime_entry.text().is_empty());
-            week_row.set_visible(kind.is_some_and(|k| k.id == "slides"));
+            interviewer_row.set_visible(shows_part && kind.is_some_and(|k| k.label == "Interview"));
+            runtime_row.set_visible(shows_part && (is_media || !runtime_entry.text().is_empty()));
+            week_row.set_visible(shows_part && kind.is_some_and(|k| k.id == "slides"));
             show_place_rows(
                 kind,
                 &publisher_row,
@@ -9691,23 +9982,21 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 &location_row,
                 &location_entry,
             );
+            // An empty DOI, ISBN or URL shows only where the kind of work usually has one.
+            for (row, entry, identifier) in &identifiers {
+                row.set_visible(
+                    !entry.text().trim().is_empty()
+                        || show_all
+                        || identifier_is_core(*identifier, kind),
+                );
+            }
         })
     };
     show_rows_for(type_drop.selected());
-    fields.append(&part_rows);
-    fields.append(&more.series.widget);
     {
         let show_rows_for = show_rows_for.clone();
         type_drop.connect_selected_notify(move |d| show_rows_for(d.selected()));
     }
-
-    fields.append(&publisher_row);
-    fields.append(&location_row);
-    fields.append(&labeled("DOI", &doi_entry));
-    fields.append(&labeled("ISBN", &isbn_entry));
-    fields.append(&labeled("URL", &url_entry));
-    fields.append(&more.widget);
-    fields.append(&more.toggle);
     {
         let show_rows_for = show_rows_for.clone();
         let type_drop = type_drop.clone();
@@ -9738,14 +10027,14 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         .text(current_tags.join(", "))
         .placeholder_text("comma, separated, tags")
         .build();
-    let status_drop = gtk4::DropDown::from_strings(&["(none)", "unread", "reading", "read"]);
+    let status_drop = gtk4::DropDown::from_strings(&["Not set", "Unread", "Reading", "Read"]);
     status_drop.set_selected(match current_status {
         None => 0,
         Some(fond_bib::ReadStatus::Unread) => 1,
         Some(fond_bib::ReadStatus::Reading) => 2,
         Some(fond_bib::ReadStatus::Read) => 3,
     });
-    let rating_drop = gtk4::DropDown::from_strings(&["(none)", "1", "2", "3", "4", "5"]);
+    let rating_drop = gtk4::DropDown::from_strings(&["Not rated", "1", "2", "3", "4", "5"]);
     rating_drop.set_selected(current_rating.map(|r| r as u32).unwrap_or(0));
 
     // Library-wide custom fields (§ custom fields): one row per definition, seeded from
@@ -9871,18 +10160,22 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         focus.connect_leave(move |_| save());
         entry.add_controller(focus);
     }
-    fields.append(&labeled("Tags", &tags_entry));
-    fields.append(&labeled("Status", &status_drop));
-    fields.append(&labeled("Rating", &rating_drop));
+    b.append(&group_heading("Your reading", None));
+    let reading = field_card();
+    reading.append(&field_cell("Status", &status_drop));
+    reading.append(&field_cell("Rating", &rating_drop));
+    reading.append(&field_cell("Tags", &tags_entry));
     for (name, entry, field_type) in &custom_entries {
         if *field_type == fond_bib::CustomFieldType::Date {
             let row = gtk4::Box::new(Orientation::Horizontal, 4);
+            entry.set_has_frame(false);
             row.append(entry);
             entry.set_hexpand(true);
             let pick = gtk4::MenuButton::builder()
                 .icon_name("x-office-calendar-symbolic")
                 .tooltip_text("Pick a date")
                 .build();
+            pick.add_css_class("flat");
             let calendar = gtk4::Calendar::new();
             let calendar_popover = gtk4::Popover::new();
             calendar_popover.set_child(Some(&calendar));
@@ -9900,43 +10193,39 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 });
             }
             row.append(&pick);
-            fields.append(&labeled(name, &row));
+            reading.append(&field_cell(name, &row));
         } else {
-            fields.append(&labeled(name, entry));
+            reading.append(&field_cell(name, entry));
         }
     }
-
-    let mut note_body = String::new();
-    if let Some(note) = &note {
-        for att in &note.frontmatter.attachments {
-            let hex = att
-                .hash
-                .split_once(':')
-                .map(|(_, h)| h)
-                .unwrap_or(&att.hash);
-            let present = library.attachment_blob_path(hex).exists();
-            let pages = att
-                .pages
-                .map(|p| format!(", {p} pages"))
-                .unwrap_or_default();
-            let value = if present {
-                format!("{} ({}{})", att.filename, human_size(att.bytes), pages)
-            } else {
-                format!("{} — missing", att.filename)
-            };
-            fields.append(&field_row("PDF", &value));
+    // The collections this entry is in, with their editor beside them (it used to be a row in
+    // the entry's menu, so seeing which collections held an entry meant opening a dialog).
+    {
+        let names = entry_collection_names(library, &key);
+        let row = gtk4::Box::new(Orientation::Horizontal, 6);
+        let value = value_label(&if names.is_empty() {
+            "None".to_string()
+        } else {
+            names.join(", ")
+        });
+        if names.is_empty() {
+            value.add_css_class("dim-label");
         }
-        note_body = note.body.trim().to_string();
-    }
-    if let Ok(Some(sidecar)) = library.load_annotations(&key) {
-        if !sidecar.annotations.is_empty() {
-            fields.append(&field_row(
-                "Annotations",
-                &sidecar.annotations.len().to_string(),
-            ));
+        row.append(&value);
+        let change = gtk4::Button::with_label("Change…");
+        change.add_css_class("flat");
+        change.set_valign(gtk4::Align::Center);
+        change.set_tooltip_text(Some("Choose which collections this entry is in"));
+        {
+            let state = state.clone();
+            let widgets = widgets.clone();
+            let key = key.clone();
+            change.connect_clicked(move |_| membership_dialog(&state, &widgets, &key));
         }
+        row.append(&change);
+        reading.append(&field_cell("In collections", &row));
     }
-    // "Used in": the reverse map from scan_usage() — which declared projects' Typst
+    // "Cited in": the reverse map from scan_usage() — which declared projects' Typst
     // documents cite this key. Derived, so scanned live rather than cached; projects are
     // typically a handful of files, so this is cheap. Nothing to show until a project is
     // declared (vim/git for now — there's no project-creation GUI yet).
@@ -9954,23 +10243,119 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                details_fields.append(&field_row("Used in", &text));
+                reading.append(&field_cell("Cited in", &value_label(&text)));
             }
         }
     }
-    b.append(&fields);
-    if details_fields.first_child().is_some() {
-        let details = gtk4::Expander::new(Some("Details"));
-        details.set_margin_top(4);
-        details.set_child(Some(&details_fields));
-        b.append(&details);
+    b.append(&reading);
+
+    // Files: each attachment with a button to open it in the system's own app, and the
+    // annotations with a button to review them in Pereplyot — both used to be menu rows.
+    let files = field_card();
+    let mut note_body = String::new();
+    if let Some(note) = &note {
+        for att in &note.frontmatter.attachments {
+            let hex = att
+                .hash
+                .split_once(':')
+                .map(|(_, h)| h)
+                .unwrap_or(&att.hash);
+            let path = library.attachment_blob_path(hex);
+            let present = path.exists();
+            let pages = att
+                .pages
+                .map(|p| format!(", {p} pages"))
+                .unwrap_or_default();
+            let text = if present {
+                format!("{} ({}{})", att.filename, human_size(att.bytes), pages)
+            } else {
+                format!("{} — missing", att.filename)
+            };
+            let row = gtk4::Box::new(Orientation::Horizontal, 6);
+            row.append(&value_label(&text));
+            if present {
+                let open = gtk4::Button::with_label("Open");
+                open.add_css_class("flat");
+                open.set_valign(gtk4::Align::Center);
+                open.set_tooltip_text(Some("Open with your system's own app for this file"));
+                let window = widgets.window.clone();
+                let filename = att.filename.clone();
+                open.connect_clicked(move |_| open_pdf(&window, &path, &filename));
+                row.append(&open);
+            }
+            files.append(&field_cell(attachment_caption(&att.filename), &row));
+        }
+        note_body = note.body.trim().to_string();
+    }
+    let annotation_count = library
+        .load_annotations(&key)
+        .ok()
+        .flatten()
+        .map_or(0, |sidecar| sidecar.annotations.len());
+    if annotation_count > 0 {
+        let row = gtk4::Box::new(Orientation::Horizontal, 6);
+        row.append(&value_label(&if annotation_count == 1 {
+            "1 annotation".to_string()
+        } else {
+            format!("{annotation_count} annotations")
+        }));
+        if has_annotations {
+            let review = gtk4::Button::with_label("Review…");
+            review.add_css_class("flat");
+            review.set_valign(gtk4::Align::Center);
+            review.set_tooltip_text(Some("Review, jump to, or delete highlights"));
+            let widgets = widgets.clone();
+            let key = key.clone();
+            let title = title_text.to_string();
+            // Pereplyot's own Annotations dialog, via `--annotations` — one PDF or EPUB per
+            // launch, the PDF when both are attached.
+            let blob = pdf_attachment
+                .as_ref()
+                .or(epub_attachment.as_ref())
+                .map(|(path, _filename)| path.clone());
+            let vault_root = library.root().to_path_buf();
+            review.connect_clicked(move |_| {
+                let Some(blob) = &blob else {
+                    toast(&widgets, "Attach the PDF or EPUB to review its annotations");
+                    return;
+                };
+                let launched = spawn_pereplyot(&[
+                    format!("--vault={}", vault_root.display()),
+                    format!("--key={key}"),
+                    format!("--title={title}"),
+                    "--annotations".to_string(),
+                    blob.display().to_string(),
+                ]);
+                if !launched {
+                    toast(&widgets, "Install Pereplyot to review annotations");
+                }
+            });
+            row.append(&review);
+        }
+        files.append(&field_cell("Annotations", &row));
+    }
+    if files.first_child().is_some() {
+        b.append(&group_heading("Files", None));
+        b.append(&files);
     }
 
     // Relations: typed edges grouped by predicate, each a wrapped row of link buttons that
     // navigate to the linked entry. Legacy untyped `related` is folded into the "Related"
     // group so both display together (per docs/M2-SPEC.md open item — one merged view).
+    // The heading carries the relations editor, which used to be a row in the entry's menu.
     {
         use std::collections::BTreeMap;
+        let edit = gtk4::Button::with_label("Edit…");
+        edit.set_tooltip_text(Some(
+            "Link this entry to other entries, and to people, places and ideas",
+        ));
+        {
+            let state = state.clone();
+            let widgets = widgets.clone();
+            let key = key.clone();
+            edit.connect_clicked(move |_| relations_dialog(&state, &widgets, &key));
+        }
+        b.append(&group_heading("Related", Some(&edit)));
         // Group target keys by predicate label. BTreeMap keeps a stable predicate order.
         let mut groups: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
         if let Some(n) = &note {
@@ -9987,6 +10372,12 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                     .push(rk.clone());
             }
         }
+        if groups.is_empty() {
+            let none = gtk4::Label::new(Some("Not linked to anything yet"));
+            none.add_css_class("dim-label");
+            none.set_xalign(0.0);
+            b.append(&none);
+        }
         for (predicate_label, mut targets) in groups {
             targets.sort();
             targets.dedup();
@@ -9995,7 +10386,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             label.set_halign(gtk4::Align::Start);
-            label.set_margin_top(6);
+            label.set_margin_top(4);
             b.append(&label);
             let flow = gtk4::FlowBox::new();
             flow.set_selection_mode(gtk4::SelectionMode::None);
@@ -10038,10 +10429,7 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
 
     // Note prose.
     if !note_body.is_empty() {
-        let sep = gtk4::Separator::new(Orientation::Horizontal);
-        sep.set_margin_top(6);
-        sep.set_margin_bottom(6);
-        b.append(&sep);
+        b.append(&group_heading("Note", None));
         let prose = gtk4::Label::new(Some(&note_body));
         prose.set_wrap(true);
         prose.set_xalign(0.0);
@@ -12816,22 +13204,220 @@ fn set_row_caption(row: &gtk4::Box, caption: &str) {
     }
 }
 
-fn field_row(name: &str, value: &str) -> gtk4::Box {
-    let row = gtk4::Box::new(Orientation::Horizontal, 10);
-    let name_label = gtk4::Label::new(Some(name));
-    name_label.add_css_class("dim-label");
-    name_label.set_xalign(1.0);
-    name_label.set_width_chars(13);
-    name_label.set_valign(gtk4::Align::Start);
-    let value_label = gtk4::Label::new(Some(value));
-    value_label.set_xalign(0.0);
-    value_label.set_halign(gtk4::Align::Start);
-    value_label.set_wrap(true);
-    value_label.set_selectable(true);
-    value_label.set_hexpand(true);
-    row.append(&name_label);
-    row.append(&value_label);
+/// A cell in one of the entry pane's grouped cards: a small caption over its widget. A text
+/// field or drop-down inside loses its frame, so the card reads as a list of values that edit
+/// in place rather than as a form.
+fn field_cell(caption: &str, widget: &impl IsA<gtk4::Widget>) -> gtk4::Box {
+    let cell = gtk4::Box::new(Orientation::Vertical, 2);
+    cell.add_css_class("fond-field-cell");
+    let label = gtk4::Label::new(Some(caption));
+    label.add_css_class("caption");
+    label.add_css_class("dim-label");
+    label.set_xalign(0.0);
+    label.set_halign(gtk4::Align::Start);
+    cell.append(&label);
+    if let Some(entry) = widget
+        .upcast_ref::<gtk4::Widget>()
+        .downcast_ref::<gtk4::Entry>()
+    {
+        entry.set_has_frame(false);
+    }
+    cell.append(widget);
+    cell
+}
+
+/// One of the entry pane's cards of [`field_cell`]s.
+fn field_card() -> gtk4::Box {
+    let card = gtk4::Box::new(Orientation::Vertical, 0);
+    card.add_css_class("card");
+    card.add_css_class("fond-field-card");
+    card.set_overflow(gtk4::Overflow::Hidden);
+    card
+}
+
+/// The short heading over one of the entry pane's groups, with an optional button at its end
+/// for the group's own editor ("Edit…").
+fn group_heading(text: &str, action: Option<&gtk4::Button>) -> gtk4::Box {
+    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+    row.add_css_class("fond-group-heading");
+    let label = gtk4::Label::new(Some(text));
+    label.add_css_class("heading");
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    row.append(&label);
+    if let Some(button) = action {
+        button.add_css_class("flat");
+        button.set_valign(gtk4::Align::Center);
+        row.append(button);
+    }
     row
+}
+
+/// A read-only value inside a [`field_cell`]: wraps, and can be selected to copy.
+fn value_label(text: &str) -> gtk4::Label {
+    let label = gtk4::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    label.set_selectable(true);
+    label.set_hexpand(true);
+    // Wrapping labels ask for little width by default, which would wrap even short values
+    // ("Methods / Chapter") beside a button.
+    label.set_max_width_chars(60);
+    label
+}
+
+/// A creator's name the way it reads in running text: given name first ("Kwame Ture",
+/// "Ludwig van Beethoven", "Martin Luther King Jr.").
+fn person_name(c: &fond_bib::Creator) -> String {
+    let family = match c.prefix.as_deref().map(str::trim) {
+        Some(prefix) if !prefix.is_empty() => format!("{prefix} {}", c.family.trim()),
+        _ => c.family.trim().to_string(),
+    };
+    let name = if c.single_field || c.given.trim().is_empty() {
+        family
+    } else {
+        format!("{} {family}", c.given.trim())
+    };
+    match c.suffix.as_deref().map(str::trim) {
+        Some(suffix) if !suffix.is_empty() && c.comma_suffix => format!("{name}, {suffix}"),
+        Some(suffix) if !suffix.is_empty() => format!("{name} {suffix}"),
+        _ => name,
+    }
+}
+
+/// Who made the work, in a few words, for the entry's byline and its Creators row: the
+/// authors, or failing those everyone in the first role listed, with that role named
+/// ("Ann Lee and Bo Kim (editors)"). Past three names it gives the first and a count.
+fn creators_summary(creators: &[fond_bib::Creator]) -> String {
+    use fond_bib::CreatorRole;
+    let role = if creators.iter().any(|c| c.role == CreatorRole::Author) {
+        CreatorRole::Author
+    } else {
+        match creators
+            .iter()
+            .map(|c| c.role)
+            .find(|r| *r != CreatorRole::SeriesEditor)
+        {
+            Some(role) => role,
+            None => return String::new(),
+        }
+    };
+    let names: Vec<String> = creators
+        .iter()
+        .filter(|c| c.role == role)
+        .map(person_name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    let list = match names.as_slice() {
+        [] => return String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [first, rest @ ..] => format!("{first} and {} others", rest.len()),
+    };
+    if role == CreatorRole::Author {
+        return list;
+    }
+    let mut note = role.label().to_lowercase();
+    let countable = !matches!(
+        role,
+        CreatorRole::Foreword
+            | CreatorRole::Afterword
+            | CreatorRole::Introduction
+            | CreatorRole::Cinematography
+    );
+    if names.len() > 1 && countable {
+        note.push('s');
+    }
+    format!("{list} ({note})")
+}
+
+/// The line under an entry's title: who, when, and what kind of work —
+/// "Alex Rivera and Jordan Okafor · 2019 · Book". Parts with nothing in them drop out.
+fn entry_byline(creators: &[fond_bib::Creator], date: &str, kind: &str) -> String {
+    // A full date ("1999-05-03") shows as its year; anything else as typed.
+    let date = date.trim();
+    let year = match date.split_once('-') {
+        Some((year, _)) if !year.is_empty() && year.chars().all(|c| c.is_ascii_digit()) => year,
+        _ => date,
+    };
+    [creators_summary(creators).as_str(), year, kind.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The kind of work as the byline names it: the kind's label, or the entry's own type when no
+/// kind covers it.
+fn kind_label(kind: Option<&fond_bib::item_kind::ItemKind>, entry_type: &str) -> String {
+    kind.map_or_else(|| entry_type.to_string(), |k| k.label.to_string())
+}
+
+/// The standard identifiers the entry pane can tuck away when empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Identifier {
+    Doi,
+    Isbn,
+    Url,
+}
+
+/// Whether this kind of work usually has the identifier, so its row shows even when empty.
+/// An entry of no known kind shows all three.
+fn identifier_is_core(
+    identifier: Identifier,
+    kind: Option<&fond_bib::item_kind::ItemKind>,
+) -> bool {
+    let Some(kind) = kind else {
+        return true;
+    };
+    match identifier {
+        Identifier::Doi => matches!(
+            kind.id,
+            "journal-article" | "preprint" | "conference-paper" | "book-chapter" | "dataset"
+        ),
+        Identifier::Isbn => matches!(kind.id, "book" | "anthology" | "report"),
+        Identifier::Url => matches!(
+            kind.id,
+            "web-page" | "blog-post" | "forum-post" | "software" | "dataset" | "podcast-episode"
+        ),
+    }
+}
+
+/// What an attachment's row is called in the Files card, from its file name.
+fn attachment_caption(filename: &str) -> &'static str {
+    let lower = filename.to_lowercase();
+    if lower.ends_with(".pdf") {
+        "PDF"
+    } else if lower.ends_with(".epub") {
+        "EPUB"
+    } else {
+        "File"
+    }
+}
+
+/// The names of the collections `key` is in, in the sidebar's order.
+fn entry_collection_names(library: &Library, key: &str) -> Vec<String> {
+    let slugs = library.collection_slugs().unwrap_or_default();
+    let loaded: Vec<(String, fond_bib::Collection)> = slugs
+        .iter()
+        .map(|slug| {
+            (
+                slug.clone(),
+                library.load_collection(slug).unwrap_or_default(),
+            )
+        })
+        .collect();
+    order_collection_tree(&loaded)
+        .into_iter()
+        .filter(|(slug, _, _)| {
+            loaded
+                .iter()
+                .any(|(s, coll)| s == slug && coll.keys.iter().any(|k| k == key))
+        })
+        .map(|(slug, name, _)| if name.is_empty() { slug } else { name })
+        .collect()
 }
 
 fn human_size(bytes: u64) -> String {
@@ -12860,13 +13446,74 @@ mod tests {
 
     #[test]
     fn status_bar_counts_entries_shown_out_of_the_library() {
-        assert_eq!(status_bar_text(1, 1, false), "1 entry");
-        assert_eq!(status_bar_text(240, 240, false), "240 entries");
-        assert_eq!(status_bar_text(12, 240, false), "12 of 240 entries");
+        assert_eq!(status_bar_text(1, 1, false, None), "1 entry");
+        assert_eq!(status_bar_text(240, 240, false, None), "240 entries");
+        assert_eq!(status_bar_text(12, 240, false, None), "12 of 240 entries");
         assert_eq!(
-            status_bar_text(0, 1, true),
+            status_bar_text(0, 1, true, None),
             "0 of 1 entry · Backing up automatically"
         );
+    }
+
+    #[test]
+    fn status_bar_says_when_the_library_was_last_backed_up() {
+        assert_eq!(
+            status_bar_text(8, 8, true, Some(4 * 60 + 10)),
+            "8 entries · Backed up 4 min ago"
+        );
+        assert_eq!(
+            status_bar_text(8, 8, false, Some(30)),
+            "8 entries · Backed up just now"
+        );
+        assert_eq!(backup_age_text(-5), "Backed up just now");
+        assert_eq!(backup_age_text(59 * 60), "Backed up 59 min ago");
+        assert_eq!(backup_age_text(90 * 60), "Backed up 1 hour ago");
+        assert_eq!(backup_age_text(5 * 3600), "Backed up 5 hours ago");
+        assert_eq!(backup_age_text(30 * 3600), "Backed up yesterday");
+        assert_eq!(backup_age_text(9 * 86400), "Backed up 9 days ago");
+    }
+
+    #[test]
+    fn byline_names_who_when_and_what() {
+        use fond_bib::{Creator, CreatorRole};
+        let authors = [
+            Creator::new(CreatorRole::Author, "Rivera", "Alex"),
+            Creator::new(CreatorRole::Author, "Okafor", "Jordan"),
+            Creator::new(CreatorRole::Editor, "Lee", "Ann"),
+        ];
+        assert_eq!(
+            entry_byline(&authors, "2019", "Book"),
+            "Alex Rivera and Jordan Okafor · 2019 · Book"
+        );
+        assert_eq!(
+            entry_byline(&authors, "1999-05-03", ""),
+            "Alex Rivera and Jordan Okafor · 1999"
+        );
+        assert_eq!(entry_byline(&[], "", "Book"), "Book");
+        let editors = [
+            Creator::new(CreatorRole::Editor, "Lee", "Ann"),
+            Creator::new(CreatorRole::Editor, "Kim", "Bo"),
+        ];
+        assert_eq!(creators_summary(&editors), "Ann Lee and Bo Kim (editors)");
+        let many: Vec<Creator> = ["A", "B", "C", "D"]
+            .iter()
+            .map(|f| Creator::new(CreatorRole::Author, *f, ""))
+            .collect();
+        assert_eq!(creators_summary(&many), "A and 3 others");
+        assert_eq!(creators_summary(&many[..3]), "A, B and C");
+    }
+
+    #[test]
+    fn empty_identifiers_show_only_for_kinds_that_usually_have_them() {
+        use fond_bib::item_kind::by_id;
+        let book = by_id("book");
+        let article = by_id("journal-article");
+        assert!(identifier_is_core(Identifier::Isbn, book));
+        assert!(!identifier_is_core(Identifier::Doi, book));
+        assert!(identifier_is_core(Identifier::Doi, article));
+        assert!(!identifier_is_core(Identifier::Url, article));
+        assert!(identifier_is_core(Identifier::Url, by_id("web-page")));
+        assert!(identifier_is_core(Identifier::Doi, None));
     }
 
     #[test]

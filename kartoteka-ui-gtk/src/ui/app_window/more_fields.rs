@@ -226,14 +226,12 @@ pub(super) struct SeriesRow {
     number: gtk4::Entry,
 }
 
-/// The extra fields block: the series row (placed by the caller near the top of the form) and
-/// everything else (placed further down), plus the "All fields" toggle.
+/// The extra fields: the series row (placed by the caller near the top of the form) and the
+/// rest (placed further down, cell by cell), plus the "Show all fields" toggle.
 #[derive(Clone)]
 pub(super) struct MoreFields {
     pub series: SeriesRow,
-    /// Everything except the series row, in [`LAYOUT`] order.
-    pub widget: gtk4::Box,
-    /// "All fields" / "Fewer fields".
+    /// "Show all fields" / "Show fewer fields".
     pub toggle: gtk4::Button,
     rows: Vec<(Field, gtk4::Box, gtk4::Entry)>,
     /// The note's `record:` fields, after the Hayagriva ones.
@@ -264,7 +262,6 @@ impl MoreFields {
         series_box.append(&title_cell);
         series_box.append(&labeled("Number in series", series_number.upcast_ref()));
 
-        let widget = gtk4::Box::new(Orientation::Vertical, 4);
         let mut rows = Vec::new();
         for group in LAYOUT {
             for field in group.iter().copied() {
@@ -274,7 +271,6 @@ impl MoreFields {
                     entry.set_placeholder_text(Some(placeholder));
                 }
                 let row = labeled(caption, entry.upcast_ref());
-                widget.append(&row);
                 rows.push((field, row, entry));
             }
         }
@@ -291,7 +287,6 @@ impl MoreFields {
                 "Kept in the note for your records — citation styles don't print it",
             ));
             let row = labeled(field.label, entry.upcast_ref());
-            widget.append(&row);
             record_rows.push((field, row, entry));
         }
 
@@ -306,7 +301,6 @@ impl MoreFields {
         let abstract_frame = gtk4::Frame::new(None);
         abstract_frame.set_child(Some(&abstract_view));
         let abstract_row = labeled("Abstract", abstract_frame.upcast_ref());
-        widget.append(&abstract_row);
 
         let toggle = gtk4::Button::new();
         toggle.add_css_class("flat");
@@ -318,13 +312,23 @@ impl MoreFields {
                 title: series_title,
                 number: series_number,
             },
-            widget,
             toggle,
             rows,
             record_rows,
             abstract_row,
             abstract_view,
         }
+    }
+
+    /// Every row except the series row, in [`LAYOUT`] order, then the record fields and the
+    /// abstract — for the caller to place.
+    pub fn cells(&self) -> Vec<gtk4::Box> {
+        self.rows
+            .iter()
+            .map(|(_, row, _)| row.clone())
+            .chain(self.record_rows.iter().map(|(_, row, _)| row.clone()))
+            .chain(std::iter::once(self.abstract_row.clone()))
+            .collect()
     }
 
     fn abstract_text(&self) -> String {
@@ -448,9 +452,9 @@ impl MoreFields {
         self.abstract_row
             .set_visible(show_all || !self.abstract_text().is_empty());
         self.toggle.set_label(if show_all {
-            "Fewer fields  ▴"
+            "Show fewer fields"
         } else {
-            "All fields  ▾"
+            "Show all fields"
         });
         self.toggle.set_tooltip_text(Some(if show_all {
             "Show only the fields this kind of work usually needs, plus any with a value"

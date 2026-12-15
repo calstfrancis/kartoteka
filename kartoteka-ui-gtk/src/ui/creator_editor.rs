@@ -243,18 +243,18 @@ fn build_row(
     let role_picker = build_role_picker(offered, &roles, on_change);
 
     // `width_chars` sets a minimum request, not a cap — `hexpand` still lets these grow with
-    // the row. Without it, a row crowded with the role dropdown plus five buttons squeezes
+    // the row (6, not more, so a row still fits the entry pane of a phone-width window). Without it, a row crowded with the role dropdown plus five buttons squeezes
     // these down to just a few pixels wide in a narrower dialog (e.g. "New item"), making the
     // name unreadable while typing.
     let family_entry = gtk4::Entry::builder()
         .placeholder_text("Last name")
         .hexpand(true)
-        .width_chars(8)
+        .width_chars(6)
         .build();
     let given_entry = gtk4::Entry::builder()
         .placeholder_text("First name")
         .hexpand(true)
-        .width_chars(8)
+        .width_chars(6)
         .build();
     let single_entry = gtk4::Entry::builder()
         .placeholder_text("Name (e.g. an organization)")

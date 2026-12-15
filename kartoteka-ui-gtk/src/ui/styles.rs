@@ -66,6 +66,49 @@ const GLOBAL_CSS: &str = "\
         background: @accent_bg_color; \
         color: @accent_fg_color; \
         border-radius: 6px; \
+    } \
+    /* The entry pane's grouped cards: a short heading over each card, and inside it one \
+       cell per field, a small caption over a value that edits in place. */ \
+    .fond-group-heading { \
+        margin-top: 18px; \
+        margin-bottom: 6px; \
+    } \
+    .fond-byline { \
+        margin-top: -2px; \
+    } \
+    .fond-field-card > .fond-field-cell { \
+        padding: 6px 12px; \
+        border-top: 1px solid alpha(@window_fg_color, 0.08); \
+    } \
+    .fond-field-card > .fond-field-cell:first-child { \
+        border-top-style: none; \
+    } \
+    .fond-field-card > .fond-field-toggle { \
+        padding: 2px 4px; \
+    } \
+    .fond-field-cell entry.flat { \
+        min-height: 26px; \
+        padding-left: 0; \
+        padding-right: 0; \
+    } \
+    .fond-field-cell dropdown > button { \
+        background: none; \
+        box-shadow: none; \
+        min-height: 26px; \
+        padding-left: 0; \
+    } \
+    .fond-field-cell dropdown > button label { \
+        font-weight: normal; \
+    } \
+    .fond-field-cell dropdown > button:hover { \
+        background: alpha(@window_fg_color, 0.06); \
+    } \
+    .fond-count-badge { \
+        background: alpha(@window_fg_color, 0.12); \
+        border-radius: 999px; \
+        padding: 0 7px; \
+        font-size: 0.8em; \
+        font-weight: bold; \
     }";
 
 /// Loads all static, app-wide CSS once, at startup.

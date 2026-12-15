@@ -148,3 +148,23 @@ fn push_rejected_by_remote_is_an_error() {
     v2.push_github("origin", "tok")
         .expect_err("non-fast-forward push reported as success");
 }
+
+#[test]
+fn last_commit_time_is_none_until_the_first_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::init(dir.path()).unwrap();
+    assert_eq!(vault.last_commit_time(), None);
+
+    fs::write(dir.path().join("entry.yml"), "key:\n").unwrap();
+    vault.stage_all().unwrap();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    vault.commit("first", &identity()).unwrap();
+    let at = vault.last_commit_time().expect("a commit exists now");
+    assert!(
+        (at - before).abs() <= 5,
+        "commit time {at} should be about now ({before})"
+    );
+}
