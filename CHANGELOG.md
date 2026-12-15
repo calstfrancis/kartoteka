@@ -2,6 +2,18 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [0.31.0] "Narrow Drawer" — 2026-12-15 — A tidier entry pane, a narrow-window layout, and the last backup time
+
+### Changed
+- **The entry pane is grouped into cards.** Fields sit under short headings (Source, Your reading, Files, Related, Note), each a caption over a value you edit in place. A line under the title names who wrote the work, when, and what kind of work it is.
+- **Creators show as one line**, like "Alex Rivera and Jordan Okafor", with the full editor a click away.
+- **Empty DOI, ISBN and URL rows stay out of the way** unless the kind of work usually has them; "Show all fields" brings everything back.
+- **Fewer rows in the entry menu.** Collections, relations, annotations, opening a file and opening a DOI now sit beside what they act on. Read is the main button, and Notes shows how many notes the entry has.
+
+### Added
+- **A layout for narrow windows.** Below about 860 pixels wide, Kartoteka shows the collections, the list or the entry one at a time, with a back button and a sidebar button in the header. The window can now shrink to 360 pixels wide.
+- **The status bar says when the library was last backed up**, such as "Backed up 22 min ago".
+
 ## [0.30.1] "Self-Starter" — 2026-12-13 — Maintenance release
 
 - **No changes to the app itself.** The screenshots shown in GNOME Software and other app stores are refreshed to show the 0.30.0 window, and the build tooling is updated. Releases now publish themselves once a new version reaches the main branch.

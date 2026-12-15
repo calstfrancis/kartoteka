@@ -45,6 +45,13 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.31.0" date="2026-12-15">
+      <description>
+        <p>0.31.0 "Narrow Drawer" — The entry pane is grouped into cards with a line naming who,
+        when and what kind of work, and empty identifier rows stay out of the way. Narrow windows
+        show one pane at a time, and the status bar says when the library was last backed up.</p>
+      </description>
+    </release>
     <release version="0.30.1" date="2026-12-13">
       <description>
         <p>0.30.1 "Self-Starter" — A maintenance release with no changes to the app itself.
