@@ -17,9 +17,9 @@ repository = "https://github.com/calstfrancis/kartoteka"
 # Shared dependency versions. Only Milestone 1 dependencies are declared here; PDF,
 # tantivy, and network crates are added at their milestones (see docs/ROADMAP.md).
 [workspace.dependencies]
-fond-annot = { git = "https://github.com/calstfrancis/fond-core", rev = "c6c7d6411f88b6476776662da9c149b7d1e2f96c" }
-fond-doc = { git = "https://github.com/calstfrancis/fond-core", rev = "c6c7d6411f88b6476776662da9c149b7d1e2f96c" }
-fond-github = { git = "https://github.com/calstfrancis/fond-core", rev = "c6c7d6411f88b6476776662da9c149b7d1e2f96c" }
+fond-annot = { git = "https://github.com/calstfrancis/fond-core", rev = "481c27a4d892e6a3f052d22d43aff3bcebaeb8da" }
+fond-doc = { git = "https://github.com/calstfrancis/fond-core", rev = "481c27a4d892e6a3f052d22d43aff3bcebaeb8da" }
+fond-github = { git = "https://github.com/calstfrancis/fond-core", rev = "481c27a4d892e6a3f052d22d43aff3bcebaeb8da" }
 hayagriva = "0.10"
 biblatex = "0.11"
 serde = { version = "1", features = ["derive"] }
