@@ -1,28 +1,26 @@
-//! Secure storage for the GitHub OAuth token via the system keyring (secret-service on
-//! Linux). Same approach as the other Fond apps.
+//! Secrets in the system keyring (the Secret Service on Linux).
+//!
+//! The GitHub token is the one every Fond app shares (`fond_github::token`): a sign-in
+//! in Sputnik or Zerkalo is a sign-in here. A token an older Kartoteka kept under its
+//! own name is picked up on first use. The WebDAV password is Kartoteka's alone.
+//!
+//! Every call may block on D-Bus: never call these on the GTK main thread.
 
 const SERVICE: &str = "io.github.calstfrancis.Kartoteka";
-const USERNAME: &str = "github_token";
-
-fn entry() -> Result<keyring::Entry, keyring::Error> {
-    keyring::Entry::new(SERVICE, USERNAME)
-}
 
 pub fn save_github_token(token: &str) -> Result<(), String> {
-    entry()
-        .and_then(|e| e.set_password(token))
-        .map_err(|e| e.to_string())
+    fond_github::token::save(token).map_err(|e| e.to_string())
 }
 
+/// The token, if signed in and the keyring answers.
 pub fn load_github_token() -> Option<String> {
-    entry().ok()?.get_password().ok()
+    fond_github::token::load().ok().flatten()
 }
 
+/// Sign out of GitHub in every Fond app.
 #[allow(dead_code)] // kept for a future "sign out" action
 pub fn delete_github_token() {
-    if let Ok(e) = entry() {
-        let _ = e.delete_password();
-    }
+    let _ = fond_github::token::sign_out();
 }
 
 const WEBDAV_USERNAME: &str = "webdav_password";

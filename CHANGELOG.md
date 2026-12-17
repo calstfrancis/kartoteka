@@ -2,6 +2,11 @@
 
 All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fond suite.
 
+## [Unreleased]
+
+### Changed
+- **One GitHub sign-in for the Fond apps.** Signing in to GitHub in Kartoteka now signs Sputnik and Zerkalo in too, and the other way round. If you were already signed in, nothing changes: Kartoteka picks up your existing sign-in.
+
 ## [0.31.0] "Narrow Drawer" — 2026-12-15 — A tidier entry pane, a narrow-window layout, and the last backup time
 
 ### Changed

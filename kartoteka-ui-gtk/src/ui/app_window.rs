@@ -4074,10 +4074,6 @@ fn show_backup_wizard(
         toast(widgets, "Open a library first");
         return;
     };
-    if !github::is_configured() {
-        toast(widgets, "GitHub sign-in isn't configured yet");
-        return;
-    }
 
     let dialog = adw::Window::new();
     dialog.set_title(Some("Set up backup"));
@@ -4334,9 +4330,7 @@ fn show_backup_wizard(
             let (sender, receiver) =
                 worker::channel::<Result<github::DeviceCodeResponse, String>>();
             std::thread::spawn(move || {
-                let _ = sender.send(
-                    github::request_device_code(github::CLIENT_ID).map_err(|e| e.to_string()),
-                );
+                let _ = sender.send(github::request_device_code().map_err(|e| e.to_string()));
             });
             let widgets = widgets.clone();
             let dialog = dialog.clone();
@@ -4361,19 +4355,15 @@ fn show_backup_wizard(
                         {
                             let cancelled = cancelled.clone();
                             std::thread::spawn(move || {
-                                let result = github::poll_for_access_token(
-                                    github::CLIENT_ID,
-                                    &device,
-                                    &cancelled,
-                                )
-                                .and_then(|token| {
-                                    github::fetch_username(&token).map(|user| (token, user))
-                                })
-                                .map_err(|e| e.to_string())
-                                // Keyring write stays off the main thread (secret-service can hang).
-                                .map(|(token, user)| {
-                                    (secret_store::save_github_token(&token), user)
-                                });
+                                let result = github::poll_for_access_token(&device, &cancelled)
+                                    .and_then(|token| {
+                                        github::fetch_username(&token).map(|user| (token, user))
+                                    })
+                                    .map_err(|e| e.to_string())
+                                    // Keyring write stays off the main thread (secret-service can hang).
+                                    .map(|(token, user)| {
+                                        (secret_store::save_github_token(&token), user)
+                                    });
                                 let _ = sender2.send(result);
                             });
                         }
@@ -4675,19 +4665,11 @@ fn show_backup_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
 /// and polls for approval on a worker thread; stores the token in the keyring on success.
 #[allow(deprecated)]
 fn show_github_signin(widgets: &Rc<Widgets>) {
-    if !github::is_configured() {
-        toast(
-            widgets,
-            "GitHub sign-in isn't configured yet (set CLIENT_ID in github.rs)",
-        );
-        return;
-    }
     toast(widgets, "Contacting GitHub…");
 
     let (sender, receiver) = worker::channel::<Result<github::DeviceCodeResponse, String>>();
     std::thread::spawn(move || {
-        let _ =
-            sender.send(github::request_device_code(github::CLIENT_ID).map_err(|e| e.to_string()));
+        let _ = sender.send(github::request_device_code().map_err(|e| e.to_string()));
     });
 
     let widgets = widgets.clone();
@@ -4737,10 +4719,19 @@ fn present_device_dialog(widgets: &Rc<Widgets>, device: github::DeviceCodeRespon
     waiting.append(&spinner);
     waiting.append(&waiting_label);
 
+    let shared = gtk4::Label::new(Some(
+        "This one sign-in is shared with the other Fond apps, so Sputnik and Zerkalo \
+         are signed in too.",
+    ));
+    shared.set_wrap(true);
+    shared.set_xalign(0.0);
+    shared.add_css_class("dim-label");
+
     content.append(&intro);
     content.append(&code);
     content.append(&link);
     content.append(&waiting);
+    content.append(&shared);
     view.set_content(Some(&content));
     dialog.set_content(Some(&view));
 
@@ -4758,7 +4749,7 @@ fn present_device_dialog(widgets: &Rc<Widgets>, device: github::DeviceCodeRespon
     {
         let cancelled = cancelled.clone();
         std::thread::spawn(move || {
-            let result = github::poll_for_access_token(github::CLIENT_ID, &device, &cancelled)
+            let result = github::poll_for_access_token(&device, &cancelled)
                 .and_then(|token| github::fetch_username(&token).map(|user| (token, user)))
                 .map_err(|e| e.to_string())
                 // Keyring write stays off the main thread (secret-service can hang).

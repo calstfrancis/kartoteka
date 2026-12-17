@@ -1,163 +1,39 @@
-//! GitHub OAuth (device flow) — the same mechanism the other Fond apps use (ported from
-//! Zerkalo). Blocking HTTP on the calling thread; run the polling on a worker thread.
+//! GitHub sign-in and the backup repository, through fond-core's `fond-github`: the one
+//! sign-in every Fond app shares. Signing in here signs Sputnik and Zerkalo in too, and
+//! the other way round. The device flow runs on the Fond OAuth app, which is the one
+//! registered for Kartoteka, so GitHub's approval page looks as it always has.
 //!
-//! Unlike Zerkalo (which shells out to `git` with the token as a header), Kartoteka pushes
-//! **in-process via libgit2** with the token as HTTPS credentials — see
-//! `fond_vault::Vault::push_github`.
+//! Everything blocks: run it on a worker thread. Kartoteka pushes in-process via libgit2
+//! with the token as HTTPS credentials (`fond_vault::Vault::push_github`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
 
-use serde::Deserialize;
-use thiserror::Error;
+/// The name GitHub sees in each request's user agent.
+const APP: &str = "Kartoteka";
 
-/// Client ID for Kartoteka's GitHub OAuth App (Device Flow enabled). Client IDs are not
-/// secret — safe to bake into the binary.
-pub const CLIENT_ID: &str = "Ov23ctQNufYLGyUhrJA6";
+pub use fond_github::DeviceCode as DeviceCodeResponse;
+pub use fond_github::Error as GithubAuthError;
 
-const USER_AGENT: &str = "Kartoteka (https://github.com/calstfrancis/kartoteka)";
-
-pub fn is_configured() -> bool {
-    !CLIENT_ID.starts_with("REPLACE_WITH")
+/// Start the device flow: a code to show and a link to github.com/login/device.
+pub fn request_device_code() -> Result<DeviceCodeResponse, GithubAuthError> {
+    fond_github::request_device_code(APP)
 }
 
-#[derive(Debug, Error)]
-pub enum GithubAuthError {
-    #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
-    #[error("sign-in was cancelled or denied")]
-    AccessDenied,
-    #[error("sign-in was cancelled")]
-    Cancelled,
-    #[error("the sign-in code expired before it was approved; try again")]
-    ExpiredToken,
-    #[error("GitHub error: {0}")]
-    Api(String),
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DeviceCodeResponse {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_in: u64,
-    pub interval: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct AccessTokenResponse {
-    access_token: Option<String>,
-    error: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubUser {
-    login: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct CreatedRepo {
-    clone_url: String,
-}
-
-fn client() -> Result<reqwest::blocking::Client, GithubAuthError> {
-    Ok(reqwest::blocking::Client::builder()
-        .user_agent(USER_AGENT)
-        .build()?)
-}
-
-/// Start the device flow: request a user code + verification URL to display, and a device
-/// code used to poll for approval.
-pub fn request_device_code(client_id: &str) -> Result<DeviceCodeResponse, GithubAuthError> {
-    let resp = client()?
-        .post("https://github.com/login/device/code")
-        .header("Accept", "application/json")
-        .form(&[("client_id", client_id), ("scope", "repo")])
-        .send()?
-        .error_for_status()?;
-    Ok(resp.json()?)
-}
-
-/// Poll GitHub until the user approves (or denies/expires) the device code, or `cancelled`
-/// is set. Run on a background thread; checks `cancelled` every second.
+/// Wait until the person approves (or denies, or the code expires), or `cancelled` is
+/// set. Checks `cancelled` every second.
 pub fn poll_for_access_token(
-    client_id: &str,
     device: &DeviceCodeResponse,
     cancelled: &AtomicBool,
 ) -> Result<String, GithubAuthError> {
-    let http = client()?;
-    let mut interval = Duration::from_secs(device.interval.max(1));
-    let deadline = Instant::now() + Duration::from_secs(device.expires_in);
-
-    loop {
-        let mut slept = Duration::ZERO;
-        while slept < interval {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(GithubAuthError::Cancelled);
-            }
-            let step = Duration::from_secs(1).min(interval - slept);
-            std::thread::sleep(step);
-            slept += step;
-        }
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(GithubAuthError::Cancelled);
-        }
-        if Instant::now() > deadline {
-            return Err(GithubAuthError::ExpiredToken);
-        }
-
-        let resp: AccessTokenResponse = http
-            .post("https://github.com/login/oauth/access_token")
-            .header("Accept", "application/json")
-            .form(&[
-                ("client_id", client_id),
-                ("device_code", &device.device_code),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ])
-            .send()?
-            .error_for_status()?
-            .json()?;
-
-        if let Some(token) = resp.access_token {
-            return Ok(token);
-        }
-        match resp.error.as_deref() {
-            Some("authorization_pending") => continue,
-            Some("slow_down") => {
-                interval += Duration::from_secs(5);
-                continue;
-            }
-            Some("expired_token") => return Err(GithubAuthError::ExpiredToken),
-            Some("access_denied") => return Err(GithubAuthError::AccessDenied),
-            Some(other) => return Err(GithubAuthError::Api(other.to_string())),
-            None => return Err(GithubAuthError::Api("unknown response".to_string())),
-        }
-    }
+    fond_github::poll_for_access_token(APP, device, cancelled)
 }
 
-/// The login name of the authenticated user.
+/// The login name of the signed-in account.
 pub fn fetch_username(token: &str) -> Result<String, GithubAuthError> {
-    let user: GithubUser = client()?
-        .get("https://api.github.com/user")
-        .bearer_auth(token)
-        .send()?
-        .error_for_status()?
-        .json()?;
-    Ok(user.login)
+    fond_github::fetch_identity(APP, token).map(|me| me.login)
 }
 
-/// Create a repo under the authenticated user and return its HTTPS clone URL.
+/// Create a repository under the signed-in account and return its HTTPS clone URL.
 pub fn create_repo(token: &str, name: &str, private: bool) -> Result<String, GithubAuthError> {
-    let resp = client()?
-        .post("https://api.github.com/user/repos")
-        .bearer_auth(token)
-        .json(&serde_json::json!({ "name": name, "private": private }))
-        .send()?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        return Err(GithubAuthError::Api(format!("{status}: {body}")));
-    }
-    let repo: CreatedRepo = resp.json()?;
-    Ok(repo.clone_url)
+    fond_github::create_repo(APP, token, name, private)
 }
