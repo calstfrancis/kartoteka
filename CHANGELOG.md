@@ -4,8 +4,13 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+## [0.32.0] "Common Key" — 2026-12-16 — One GitHub sign-in for the Fond apps, and Pereplyot opens straight away
+
 ### Changed
 - **One GitHub sign-in for the Fond apps.** Signing in to GitHub in Kartoteka now signs Sputnik and Zerkalo in too, and the other way round. If you were already signed in, nothing changes: Kartoteka picks up your existing sign-in.
+
+### Fixed
+- **Read and Review… open Pereplyot straight away and bring it to the front.** Kartoteka no longer checks whether Pereplyot is installed on every click, which froze the window, and Pereplyot's window now opens in front instead of behind Kartoteka or only flashing in the taskbar.
 
 ## [0.31.0] "Narrow Drawer" — 2026-12-15 — A tidier entry pane, a narrow-window layout, and the last backup time
 

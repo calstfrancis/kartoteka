@@ -45,6 +45,13 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.32.0" date="2026-12-16">
+      <description>
+        <p>0.32.0 "Common Key" — One GitHub sign-in for the Fond apps: signing in in Kartoteka signs
+        Sputnik and Zerkalo in too, and an existing sign-in carries over. Read and Review… open
+        Pereplyot straight away and bring it to the front.</p>
+      </description>
+    </release>
     <release version="0.31.0" date="2026-12-15">
       <description>
         <p>0.31.0 "Narrow Drawer" — The entry pane is grouped into cards with a line naming who,
