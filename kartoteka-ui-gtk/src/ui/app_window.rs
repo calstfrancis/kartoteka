@@ -19,7 +19,7 @@ use fond_bib::item_kind::slides_week;
 use fond_bib::{entry as bibentry, Library};
 
 use crate::config::Config;
-use crate::ui::{bookshelf, friendly, worker};
+use crate::ui::{bookshelf, friendly, pereplyot_launch, worker};
 use crate::{github, secret_store, webdav};
 
 mod add_box;
@@ -808,6 +808,9 @@ pub fn build(app: &adw::Application, config: Config) -> adw::ApplicationWindow {
         custom_columns: custom_columns.clone(),
     });
     *widgets_slot.borrow_mut() = Some(widgets.clone());
+
+    // Look for Pereplyot now, so the first "Read" opens it without waiting on the check.
+    pereplyot_launch::prewarm();
 
     // Keep "Backed up 4 min ago" current.
     {
@@ -10314,21 +10317,23 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
                 .or(epub_attachment.as_ref())
                 .map(|(path, _filename)| path.clone());
             let vault_root = library.root().to_path_buf();
-            review.connect_clicked(move |_| {
+            review.connect_clicked(move |button| {
                 let Some(blob) = &blob else {
                     toast(&widgets, "Attach the PDF or EPUB to review its annotations");
                     return;
                 };
-                let launched = spawn_pereplyot(&[
-                    format!("--vault={}", vault_root.display()),
-                    format!("--key={key}"),
-                    format!("--title={title}"),
-                    "--annotations".to_string(),
-                    blob.display().to_string(),
-                ]);
-                if !launched {
-                    toast(&widgets, "Install Pereplyot to review annotations");
-                }
+                let widgets = widgets.clone();
+                pereplyot_launch::launch(
+                    button,
+                    vec![
+                        format!("--vault={}", vault_root.display()),
+                        format!("--key={key}"),
+                        format!("--title={title}"),
+                        "--annotations".to_string(),
+                        blob.display().to_string(),
+                    ],
+                    move || toast(&widgets, "Install Pereplyot to review annotations"),
+                );
             });
             row.append(&review);
         }
@@ -10693,51 +10698,12 @@ fn open_pdf(window: &adw::ApplicationWindow, blob: &std::path::Path, filename: &
     launcher.launch(Some(window), gio::Cancellable::NONE, |_| {});
 }
 
-/// Whether this process is running inside a flatpak sandbox — `flatpak-spawn --host` only
-/// works, and is only needed, there; a non-flatpak install (`cargo run`, an AppImage) can
-/// just exec `flatpak` directly.
-fn in_flatpak_sandbox() -> bool {
-    std::path::Path::new("/.flatpak-info").exists()
-}
-
-/// A `flatpak` invocation, routed through the host when sandboxed — the same
-/// `flatpak-spawn --host` pattern Pereprava's `host_exec.py` uses for reaching host
-/// commands from inside the sandbox, ported to Rust since this is the first Rust app in the
-/// suite to need it. Callers append their own subcommand/args.
-fn host_flatpak_command() -> std::process::Command {
-    if in_flatpak_sandbox() {
-        let mut cmd = std::process::Command::new("flatpak-spawn");
-        cmd.arg("--host").arg("flatpak");
-        cmd
-    } else {
-        std::process::Command::new("flatpak")
-    }
-}
-
-/// Run the installed Pereplyot flatpak with `args`, reporting whether it was actually
-/// launched (installed, and the spawn itself succeeded).
-fn spawn_pereplyot(args: &[String]) -> bool {
-    let installed = host_flatpak_command()
-        .args(["info", "io.github.calstfrancis.Pereplyot"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    installed
-        && host_flatpak_command()
-            .arg("run")
-            .arg("io.github.calstfrancis.Pereplyot")
-            .args(args)
-            .spawn()
-            .is_ok()
-}
-
 /// Open `path` in the standalone Pereplyot app, routing its annotations/reading-position
 /// straight into this vault (`--vault=<root> --key=<key>` — see Pereplyot's own README for
 /// what that CLI mode does). Pereplyot also records it in its History shelf. Falls back to
-/// `open_pdf`'s system-default-handler launch if Pereplyot isn't installed (or the spawn
-/// itself fails), so opening a document never just does nothing.
+/// `open_pdf`'s system-default-handler launch if Pereplyot isn't installed (or won't
+/// start), so opening a document never just does nothing. Never blocks the window; see
+/// `pereplyot_launch`.
 fn open_via_pereplyot(
     window: &adw::ApplicationWindow,
     vault_root: &std::path::Path,
@@ -10746,15 +10712,19 @@ fn open_via_pereplyot(
     filename: &str,
     title: &str,
 ) {
-    let launched = spawn_pereplyot(&[
-        format!("--vault={}", vault_root.display()),
-        format!("--key={key}"),
-        format!("--title={title}"),
-        blob.display().to_string(),
-    ]);
-    if !launched {
-        open_pdf(window, blob, filename);
-    }
+    let fallback_window = window.clone();
+    let fallback_blob = blob.to_path_buf();
+    let fallback_filename = filename.to_string();
+    pereplyot_launch::launch(
+        window,
+        vec![
+            format!("--vault={}", vault_root.display()),
+            format!("--key={key}"),
+            format!("--title={title}"),
+            blob.display().to_string(),
+        ],
+        move || open_pdf(&fallback_window, &fallback_blob, &fallback_filename),
+    );
 }
 
 /// "Edit note…"'s entry point: a small list of this entry's notes — the primary note
