@@ -45,6 +45,13 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.33.0" date="2026-12-27">
+      <description>
+        <p>0.33.0 "Clear Index" — The entry pane puts each field's name beside its value, so values
+        line up and cards are about half as tall. The list shows short author names ("Rivera and
+        Okafor", "Petrov et al.") with every name on hover, and titles get more room.</p>
+      </description>
+    </release>
     <release version="0.32.0" date="2026-12-16">
       <description>
         <p>0.32.0 "Common Key" — One GitHub sign-in for the Fond apps: signing in in Kartoteka signs

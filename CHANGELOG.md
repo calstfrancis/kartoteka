@@ -4,6 +4,8 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+## [0.33.0] "Clear Index" — 2026-12-27 — An entry pane that reads like a property sheet, and a clearer list
+
 ### Changed
 - **The entry pane reads like a property sheet.** Each field's name sits on the left and its value on the right, so every value starts at the same place and a card is about half as tall as before. A book's whole Source card and the start of Your reading now fit without scrolling. Long field names, such as "Location in archive", take two lines instead of pushing their value out of line.
 - **Volume, issue and pages share one line**, and so do a series and its number.
