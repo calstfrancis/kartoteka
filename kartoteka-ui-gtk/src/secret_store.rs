@@ -25,8 +25,11 @@ pub fn delete_github_token() {
 
 const WEBDAV_USERNAME: &str = "webdav_password";
 
-fn webdav_entry() -> Result<keyring::Entry, keyring::Error> {
-    keyring::Entry::new(SERVICE, WEBDAV_USERNAME)
+/// The WebDAV password's item, found by its `service` and `username` attributes: the
+/// same ones keyring 3 saved it under, so a password kept by an older Kartoteka still reads.
+fn webdav_entry() -> keyring_core::Result<keyring_core::Entry> {
+    use keyring_core::api::CredentialStoreApi;
+    zbus_secret_service_keyring_store::Store::new()?.build(SERVICE, WEBDAV_USERNAME, None)
 }
 
 pub fn save_webdav_password(password: &str) -> Result<(), String> {

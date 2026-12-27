@@ -4,6 +4,9 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+### Security
+- **The GitHub sign-in's keyring connection is up to date.** The shared Fond GitHub sign-in now talks to the system keyring through zbus 6.9, clear of RUSTSEC-2026-0724, where one malformed D-Bus message could cut the app off from the keyring for the rest of the session. Your saved sign-in carries over as it is. Kartoteka's saved WebDAV password moves to the same keyring connection and still reads.
+
 ## [0.33.0] "Clear Index" — 2026-12-27 — An entry pane that reads like a property sheet, and a clearer list
 
 ### Changed

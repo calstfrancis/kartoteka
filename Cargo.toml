@@ -10,16 +10,16 @@ members = [
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 authors = ["Cal St Francis <calstfrancis@gmail.com>"]
 repository = "https://github.com/calstfrancis/kartoteka"
 
 # Shared dependency versions. Only Milestone 1 dependencies are declared here; PDF,
 # tantivy, and network crates are added at their milestones (see docs/ROADMAP.md).
 [workspace.dependencies]
-fond-annot = { git = "https://github.com/calstfrancis/fond-core", rev = "481c27a4d892e6a3f052d22d43aff3bcebaeb8da" }
-fond-doc = { git = "https://github.com/calstfrancis/fond-core", rev = "481c27a4d892e6a3f052d22d43aff3bcebaeb8da" }
-fond-github = { git = "https://github.com/calstfrancis/fond-core", rev = "481c27a4d892e6a3f052d22d43aff3bcebaeb8da" }
+fond-annot = { git = "https://github.com/calstfrancis/fond-core", rev = "774b6d731569ff6c3a3c5f4feb7c2113dcd49a4b" }
+fond-doc = { git = "https://github.com/calstfrancis/fond-core", rev = "774b6d731569ff6c3a3c5f4feb7c2113dcd49a4b" }
+fond-github = { git = "https://github.com/calstfrancis/fond-core", rev = "774b6d731569ff6c3a3c5f4feb7c2113dcd49a4b" }
 hayagriva = "0.10"
 biblatex = "0.11"
 serde = { version = "1", features = ["derive"] }
@@ -36,6 +36,9 @@ clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 notify = "6"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
-keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+# The keyring, as fond-github keeps it: keyring-core with its zbus Secret Service store
+# (zbus 6.9, clear of RUSTSEC-2026-0724). It reads what keyring 3 saved.
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-default", "crypto-rust"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.41"
