@@ -140,7 +140,7 @@ pub const RECORD_FIELDS: &[RecordField] = &[
 impl RecordField {
     /// Whether the field means anything for the kind with this id (`None`: unknown kind).
     pub fn applies(&self, kind_id: Option<&str>) -> bool {
-        self.kinds.is_empty() || kind_id.map_or(true, |id| self.kinds.contains(&id))
+        self.kinds.is_empty() || kind_id.is_none_or(|id| self.kinds.contains(&id))
     }
 
     pub fn is_core(&self, kind_id: Option<&str>) -> bool {

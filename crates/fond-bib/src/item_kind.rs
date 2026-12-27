@@ -172,7 +172,7 @@ impl ItemKind {
 
 fn shape_matches(shape: &Shape, fields: &EntryFields) -> bool {
     shape.entry_type == fields.entry_type
-        && shape.parent_type.map_or(true, |p| p == fields.parent_type)
+        && shape.parent_type.is_none_or(|p| p == fields.parent_type)
 }
 
 /// Every kind offered, in dropdown order. Where kinds share a Hayagriva type, [`kind_of`]

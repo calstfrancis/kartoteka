@@ -173,12 +173,12 @@ impl Field {
     /// out otherwise, unless it already holds a value).
     fn applies(self, kind: Option<&ItemKind>) -> bool {
         match self {
-            Field::ContainerShort => kind.map_or(true, |k| k.has_container),
+            Field::ContainerShort => kind.is_none_or(|k| k.has_container),
             // An interview's genre is its interviewer, edited in its own row.
-            Field::Genre => kind.map_or(true, |k| k.label != "Interview"),
-            Field::Version => kind.map_or(true, |k| {
-                matches!(k.id, "software" | "dataset" | "preprint" | "misc")
-            }),
+            Field::Genre => kind.is_none_or(|k| k.label != "Interview"),
+            Field::Version => {
+                kind.is_none_or(|k| matches!(k.id, "software" | "dataset" | "preprint" | "misc"))
+            }
             _ => true,
         }
     }
@@ -430,7 +430,7 @@ impl MoreFields {
     /// every field that applies to `kind`. The series row shows only for kinds whose series a
     /// citation style can find (`fond_bib::entry::supports_series`), unless it has a value.
     pub fn update_visibility(&self, kind: Option<&ItemKind>, show_all: bool) {
-        let series_ok = kind.map_or(true, |k| {
+        let series_ok = kind.is_none_or(|k| {
             fond_bib::entry::supports_series(k.entry_type, k.parent_type)
                 && !k.is_media
                 && !matches!(k.id, "newspaper-article" | "magazine-article" | "case")

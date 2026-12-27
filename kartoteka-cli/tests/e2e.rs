@@ -258,7 +258,7 @@ fn commit_records_deletions() {
         .get_name("entries")
         .map(|e| e.to_object(&repo).unwrap().into_tree().unwrap());
     assert!(
-        entries.map_or(true, |t| t.get_name(&format!("{key}.yml")).is_none()),
+        entries.is_none_or(|t| t.get_name(&format!("{key}.yml")).is_none()),
         "deleted entry still in the commit"
     );
 }
