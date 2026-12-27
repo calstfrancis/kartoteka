@@ -68,7 +68,8 @@ const GLOBAL_CSS: &str = "\
         border-radius: 6px; \
     } \
     /* The entry pane's grouped cards: a short heading over each card, and inside it one \
-       cell per field, a small caption over a value that edits in place. */ \
+       cell per field, a caption on the left and a value on the right that edits in place. \
+       An empty field's hint is set in italics so it doesn't read as a value or a caption. */ \
     .fond-group-heading { \
         margin-top: 18px; \
         margin-bottom: 6px; \
@@ -85,6 +86,9 @@ const GLOBAL_CSS: &str = "\
     } \
     .fond-field-card > .fond-field-toggle { \
         padding: 2px 4px; \
+    } \
+    .fond-field-cell entry > text > placeholder { \
+        font-style: italic; \
     } \
     .fond-field-cell entry.flat { \
         min-height: 26px; \

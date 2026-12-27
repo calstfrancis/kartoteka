@@ -4,6 +4,14 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+### Changed
+- **The entry pane reads like a property sheet.** Each field's name sits on the left and its value on the right, so every value starts at the same place and a card is about half as tall as before. A book's whole Source card and the start of Your reading now fit without scrolling. Long field names, such as "Location in archive", take two lines instead of pushing their value out of line.
+- **Volume, issue and pages share one line**, and so do a series and its number.
+- **Hints in empty fields are in italics**, so "e.g. 2 or Revised" no longer looks like a value someone typed.
+- **The Author column is short and clear:** "Okafor", "Rivera and Okafor", or "Petrov et al." for three or more, the way reference managers show it. Before, names ran together as "Rivera, Alex, Okafor, Jor…". Hover over a name to see every author in full.
+- **Titles get more room in the list.** The Key, Author, Year and Files columns are a little narrower, and a long title shows in full when you hover over it. The Key column can still be dragged wider.
+- **Quieter list rows.** Alternate rows stay shaded, and the extra lines between rows are gone.
+
 ## [0.32.0] "Common Key" — 2026-12-16 — One GitHub sign-in for the Fond apps, and Pereplyot opens straight away
 
 ### Changed

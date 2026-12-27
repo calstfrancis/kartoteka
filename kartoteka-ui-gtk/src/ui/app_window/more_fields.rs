@@ -253,14 +253,23 @@ impl MoreFields {
             .build();
         let series_number = gtk4::Entry::builder()
             .text(&f.series_number)
-            .placeholder_text("No.")
-            .width_chars(5)
+            .has_frame(false)
+            .width_chars(4)
+            .max_width_chars(6)
             .build();
         let series_box = gtk4::Box::new(Orientation::Horizontal, 8);
         let title_cell = labeled("Series", series_title.upcast_ref());
+        title_cell.remove_css_class("fond-field-cell");
         title_cell.set_hexpand(true);
         series_box.append(&title_cell);
-        series_box.append(&labeled("Number in series", series_number.upcast_ref()));
+        // The number in the series sits on the same line, after a short caption of its own.
+        let number_cell = gtk4::Box::new(Orientation::Horizontal, 8);
+        let number_caption = gtk4::Label::new(Some("No."));
+        number_caption.add_css_class("dim-label");
+        number_caption.set_tooltip_text(Some("Number in series"));
+        number_cell.append(&number_caption);
+        number_cell.append(&series_number);
+        series_box.append(&number_cell);
 
         let mut rows = Vec::new();
         for group in LAYOUT {

@@ -467,6 +467,29 @@ pub fn display_names(entry: &HEntry) -> String {
         .join(", ")
 }
 
+/// A short form of the primary creators for a list column, the way reference managers show
+/// them: one family name ("Okafor"), two joined by "and" ("Rivera and Okafor"), or the first
+/// followed by "et al." for three or more ("Petrov et al."). An organization keeps its whole
+/// name. [`display_names`] keeps the full "Family, Given" form for search and tooltips.
+pub fn short_names(entry: &HEntry) -> String {
+    let creators = parse_creators(entry);
+    let Some(primary) = creators.first().map(|c| c.role) else {
+        return String::new();
+    };
+    let families: Vec<String> = creators
+        .iter()
+        .filter(|c| c.role == primary)
+        .map(|c| c.family.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .collect();
+    match families.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [first, ..] => format!("{first} et al."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +498,23 @@ mod tests {
 
     fn parse(yaml: &str) -> HEntry {
         parse_single(yaml, Path::new("t.yml")).unwrap().entry
+    }
+
+    #[test]
+    fn short_names_follow_the_count() {
+        let one = parse("k:\n  type: book\n  title: T\n  author:\n    - Doe, Jane\n");
+        assert_eq!(short_names(&one), "Doe");
+        let two =
+            parse("k:\n  type: book\n  title: T\n  author:\n    - Doe, Jane\n    - Roe, Rick\n");
+        assert_eq!(short_names(&two), "Doe and Roe");
+        let three = parse(
+            "k:\n  type: book\n  title: T\n  author:\n    - Doe, Jane\n    - Roe, Rick\n    - Lee, Ann\n",
+        );
+        assert_eq!(short_names(&three), "Doe et al.");
+        let editor = parse("k:\n  type: book\n  title: T\n  editor:\n    - Castellano, Marco\n");
+        assert_eq!(short_names(&editor), "Castellano");
+        let none = parse("k:\n  type: book\n  title: T\n");
+        assert_eq!(short_names(&none), "");
     }
 
     #[test]

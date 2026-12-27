@@ -30,6 +30,9 @@ mod more_fields;
 struct EntrySummary {
     key: String,
     author: String,
+    /// The same creators in short list form ("Rivera and Okafor", "Petrov et al."), for the
+    /// list's Author column; `author` keeps every full name for search and the tooltip.
+    author_short: String,
     year: String,
     title: String,
     /// The work it sits in (journal, book, show — a course for slides), for the optional
@@ -130,6 +133,7 @@ pub(crate) mod entry_row {
             *imp.key.borrow_mut() = e.key.clone();
             *imp.title.borrow_mut() = e.title.clone();
             *imp.author.borrow_mut() = e.author.clone();
+            *imp.author_short.borrow_mut() = e.author_short.clone();
             *imp.year.borrow_mut() = e.year.clone();
             *imp.container.borrow_mut() = e.container.clone();
             imp.has_pdf.set(e.has_pdf);
@@ -153,6 +157,9 @@ pub(crate) mod entry_row {
         }
         pub fn author(&self) -> String {
             self.imp().author.borrow().clone()
+        }
+        pub fn author_short(&self) -> String {
+            self.imp().author_short.borrow().clone()
         }
         pub fn year(&self) -> String {
             self.imp().year.borrow().clone()
@@ -188,9 +195,17 @@ pub(crate) mod entry_row {
         }
         /// Update the cached display fields after a save, so the row reflects the edit
         /// immediately without waiting for the next full list rebuild.
-        pub fn set_display(&self, title: String, author: String, year: String, container: String) {
+        pub fn set_display(
+            &self,
+            title: String,
+            author: String,
+            author_short: String,
+            year: String,
+            container: String,
+        ) {
             *self.imp().title.borrow_mut() = title;
             *self.imp().author.borrow_mut() = author;
+            *self.imp().author_short.borrow_mut() = author_short;
             *self.imp().year.borrow_mut() = year;
             *self.imp().container.borrow_mut() = container;
         }
@@ -206,6 +221,7 @@ pub(crate) mod entry_row {
             pub key: RefCell<String>,
             pub title: RefCell<String>,
             pub author: RefCell<String>,
+            pub author_short: RefCell<String>,
             pub year: RefCell<String>,
             pub container: RefCell<String>,
             pub has_pdf: Cell<bool>,
@@ -5264,6 +5280,7 @@ fn update_entry_summary_in_place(state: &Rc<RefCell<AppState>>, widgets: &Rc<Wid
     };
     let title = bibentry::title_string(&parsed.entry).unwrap_or_default();
     let author = bibentry::author_names(&parsed.entry);
+    let author_short = bibentry::author_short(&parsed.entry);
     let year = bibentry::year(&parsed.entry)
         .map(|y| y.to_string())
         .unwrap_or_default();
@@ -5278,6 +5295,7 @@ fn update_entry_summary_in_place(state: &Rc<RefCell<AppState>>, widgets: &Rc<Wid
             if let Some(e) = s.entries.get_mut(idx) {
                 e.title = title.clone();
                 e.author = author.clone();
+                e.author_short = author_short.clone();
                 e.year = year.clone();
                 e.entry_type = entry_type;
                 e.isbn = isbn;
@@ -5290,7 +5308,7 @@ fn update_entry_summary_in_place(state: &Rc<RefCell<AppState>>, widgets: &Rc<Wid
     for i in 0..widgets.store.n_items() {
         if let Some(row) = widgets.store.item(i).and_downcast::<EntryRow>() {
             if row.key() == key {
-                row.set_display(title, author, year, container);
+                row.set_display(title, author, author_short, year, container);
                 break;
             }
         }
@@ -5401,6 +5419,7 @@ fn open_library(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: Path
                         .unwrap_or_default();
                     entries.push(EntrySummary {
                         author: bibentry::author_names(&parsed.entry),
+                        author_short: bibentry::author_short(&parsed.entry),
                         year: bibentry::year(&parsed.entry)
                             .map(|y| y.to_string())
                             .unwrap_or_default(),
@@ -8592,6 +8611,9 @@ fn attach_row_drag_source(label: &gtk4::Label) {
     label.add_controller(drag);
 }
 
+/// Reads one piece of text off a list row, for a column's cells or their tooltips.
+type RowText = Rc<dyn Fn(&EntryRow) -> String>;
+
 /// Add a plain read-only text column bound to one `EntryRow` field. Editing lives entirely
 /// in the detail pane on the right now (see `show_detail`) — the spreadsheet is for
 /// scanning and sorting, not for typing into; a stray click that used to open an inline
@@ -8601,16 +8623,20 @@ fn add_text_column(
     spec: ColumnSpec,
     get: fn(&EntryRow) -> String,
 ) -> gtk4::ColumnViewColumn {
-    add_text_column_with(column_view, spec, Rc::new(get))
+    add_text_column_with(column_view, spec, Rc::new(get), None)
 }
 
 /// Same as `add_text_column`, but takes a boxed closure rather than a bare fn pointer, so a
 /// column can close over data that doesn't exist until runtime — e.g. one custom field's
 /// name, for the per-field optional columns `sync_custom_field_columns` adds.
+///
+/// `tip` gives the cell's tooltip. Without one, a value long enough that the column may cut
+/// it short shows in full as its own tooltip.
 fn add_text_column_with(
     column_view: &gtk4::ColumnView,
     spec: ColumnSpec,
-    get: Rc<dyn Fn(&EntryRow) -> String>,
+    get: RowText,
+    tip: Option<RowText>,
 ) -> gtk4::ColumnViewColumn {
     let factory = gtk4::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -8633,7 +8659,13 @@ fn add_text_column_with(
                 item.item().and_downcast::<EntryRow>(),
                 item.child().and_downcast::<gtk4::Label>(),
             ) {
-                label.set_text(&get(&row));
+                let text = get(&row);
+                let tooltip = match &tip {
+                    Some(tip) => Some(tip(&row)).filter(|t| !t.is_empty() && *t != text),
+                    None => Some(text.clone()).filter(|t| t.chars().count() > 24),
+                };
+                label.set_tooltip_text(tooltip.as_deref());
+                label.set_text(&text);
                 // So a right-click anywhere on the row (`row_key_at`, wired in `build()`)
                 // can resolve which entry was clicked regardless of which column it landed
                 // on — `GtkColumnView`'s row widget is a private type with no public way to
@@ -8689,7 +8721,9 @@ fn build_entries_column_view() -> (
 
     let column_view = gtk4::ColumnView::new(None::<gtk4::SingleSelection>);
     column_view.add_css_class("fond-list");
-    column_view.set_show_row_separators(true);
+    // Alternate rows are already shaded (see `styles.rs`), which is enough to follow a row
+    // across; separator lines on top of the shading only added noise.
+    column_view.set_show_row_separators(false);
     // Drag a column header to reorder it — native GTK4 column-view behaviour, no extra
     // wiring needed. `build()` restores the saved order/visibility after this function
     // returns and wires up persisting further changes (see `column_by_id`/`reorder_columns`).
@@ -8730,7 +8764,9 @@ fn build_entries_column_view() -> (
     });
     let key_column = gtk4::ColumnViewColumn::new(Some("Key"), Some(key_factory));
     key_column.set_id(Some("key"));
-    key_column.set_fixed_width(150);
+    // Narrow enough to leave the title room to be read; a long key ends in "…" and shows in
+    // full in the entry pane (and the column can still be dragged wider).
+    key_column.set_fixed_width(136);
     key_column.set_resizable(true);
     let key_sorter = gtk4::CustomSorter::new(move |a, b| {
         let a = a
@@ -8756,14 +8792,18 @@ fn build_entries_column_view() -> (
         EntryRow::title,
     )
     .set_id(Some("title"));
-    add_text_column(
+    // Author: the short form reference managers use ("Rivera and Okafor", "Petrov et al."),
+    // so several names no longer run together as "Rivera, Alex, Okafor, Jor…". Every full
+    // name is in the tooltip.
+    add_text_column_with(
         &column_view,
         ColumnSpec {
             title: "Author".into(),
             expand: false,
-            width: 180,
+            width: 150,
         },
-        EntryRow::author,
+        Rc::new(EntryRow::author_short),
+        Some(Rc::new(EntryRow::author)),
     )
     .set_id(Some("author"));
     add_text_column(
@@ -8771,7 +8811,7 @@ fn build_entries_column_view() -> (
         ColumnSpec {
             title: "Year".into(),
             expand: false,
-            width: 70,
+            width: 60,
         },
         EntryRow::year,
     )
@@ -8861,7 +8901,7 @@ fn build_entries_column_view() -> (
     });
     let formats_column = gtk4::ColumnViewColumn::new(Some("Files"), Some(formats_factory));
     formats_column.set_id(Some("files"));
-    formats_column.set_fixed_width(60);
+    formats_column.set_fixed_width(52);
     column_view.append_column(&formats_column);
 
     let sort_model = gtk4::SortListModel::new(Some(store.clone()), column_view.sorter());
@@ -8935,6 +8975,7 @@ fn sync_custom_field_columns(
                 width: 120,
             },
             Rc::new(move |row: &EntryRow| row.custom_field(&name)),
+            None,
         );
         column.set_id(Some(&id));
         column.set_visible(config.column_visible.get(&id).copied().unwrap_or(false));
@@ -9840,7 +9881,13 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
         });
     }
     creators_toggle.set_active(current_fields.creators.is_empty());
-    let creators_cell = field_cell("Creators", &creators_row);
+    // The one-line summary sits in the caption column like every other value; the full
+    // editor, when open, takes the card's whole width under it.
+    let creators_line = field_cell("Creators", &creators_row);
+    creators_line.remove_css_class("fond-field-cell");
+    let creators_cell = gtk4::Box::new(Orientation::Vertical, 6);
+    creators_cell.add_css_class("fond-field-cell");
+    creators_cell.append(&creators_line);
     creators_cell.append(&creators_revealer);
     source.append(&creators_cell);
     source.append(&field_cell("Date", &year_entry));
@@ -9857,16 +9904,17 @@ fn show_detail(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, entry_idx: 
     source.append(&container_row);
     let numbers = gtk4::Box::new(Orientation::Horizontal, 12);
     numbers.add_css_class("fond-field-cell");
-    for (caption, entry) in [
-        ("Volume", &volume_entry),
-        ("Issue", &issue_entry),
-        ("Pages", &pages_entry),
-    ] {
+    // One line: the volume under the card's caption column, then issue and pages beside it.
+    for entry in [&volume_entry, &issue_entry, &pages_entry] {
         entry.set_width_chars(4);
-        let cell = field_cell(caption, entry);
-        cell.set_hexpand(true);
-        numbers.append(&cell);
+        entry.set_max_width_chars(8);
     }
+    let volume_cell = field_cell("Volume", &volume_entry);
+    volume_cell.remove_css_class("fond-field-cell");
+    volume_cell.set_hexpand(true);
+    numbers.append(&volume_cell);
+    numbers.append(&field_inline("Issue", &issue_entry));
+    numbers.append(&field_inline("Pages", &pages_entry));
     source.append(&numbers);
     let interviewer_row = field_cell("Interviewer", &interviewer_entry);
     source.append(&interviewer_row);
@@ -13165,15 +13213,88 @@ fn set_row_caption(row: &gtk4::Box, caption: &str) {
     }
 }
 
-/// A cell in one of the entry pane's grouped cards: a small caption over its widget. A text
-/// field or drop-down inside loses its frame, so the card reads as a list of values that edit
-/// in place rather than as a form.
+/// How wide the caption column of the entry pane's cards is, so every value starts at the
+/// same place down the card and reads as one column.
+const FIELD_CAPTION_WIDTH: i32 = 112;
+
+/// A cell in one of the entry pane's grouped cards: a caption on the left and its value on
+/// the right, like a property sheet, so a card is half as tall as caption-over-value cells and
+/// the eye runs straight down the values. A text field or drop-down inside loses its frame, so
+/// the card reads as a list of values that edit in place rather than as a form. A framed box
+/// (the abstract) needs the full width and keeps its caption above it.
 fn field_cell(caption: &str, widget: &impl IsA<gtk4::Widget>) -> gtk4::Box {
-    let cell = gtk4::Box::new(Orientation::Vertical, 2);
+    let any = widget.upcast_ref::<gtk4::Widget>();
+    if any.is::<gtk4::Frame>() {
+        return field_cell_stacked(caption, widget);
+    }
+    let cell = gtk4::Box::new(Orientation::Horizontal, 12);
+    cell.add_css_class("fond-field-cell");
+    let label = gtk4::Label::new(None);
+    label.add_css_class("dim-label");
+    label.add_css_class("fond-field-caption");
+    label.set_xalign(0.0);
+    label.set_valign(gtk4::Align::Center);
+    label.set_size_request(FIELD_CAPTION_WIDTH, -1);
+    label.set_text(&fit_caption(&label, caption));
+    cell.append(&label);
+    if let Some(entry) = any.downcast_ref::<gtk4::Entry>() {
+        entry.set_has_frame(false);
+    }
+    any.set_hexpand(true);
+    any.set_valign(gtk4::Align::Center);
+    cell.append(widget);
+    cell
+}
+
+/// `caption` with line breaks where it would run past the caption column, so a long one
+/// ("Location in archive") takes two lines instead of pushing its value out of line with the
+/// others. Done by hand because a wrapping label in a horizontal box is measured for the row's
+/// height, which keeps it on one line however long it is.
+fn fit_caption(label: &gtk4::Label, caption: &str) -> String {
+    let layout = label.create_pango_layout(Some(caption));
+    layout.set_width(FIELD_CAPTION_WIDTH * gtk4::pango::SCALE);
+    layout.set_wrap(gtk4::pango::WrapMode::Word);
+    if layout.line_count() <= 1 {
+        return caption.to_string();
+    }
+    layout
+        .lines_readonly()
+        .iter()
+        .filter_map(|line| {
+            let start = usize::try_from(line.start_index()).ok()?;
+            let end = start + usize::try_from(line.length()).ok()?;
+            caption.get(start..end).map(|part| part.trim().to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A second value on the same line as a [`field_cell`], after its own short caption
+/// ("Issue", "Pages"), for small numbers that belong together.
+fn field_inline(caption: &str, widget: &impl IsA<gtk4::Widget>) -> gtk4::Box {
+    let cell = gtk4::Box::new(Orientation::Horizontal, 8);
+    let label = gtk4::Label::new(Some(caption));
+    label.add_css_class("dim-label");
+    label.add_css_class("fond-field-caption");
+    label.set_valign(gtk4::Align::Center);
+    cell.append(&label);
+    let any = widget.upcast_ref::<gtk4::Widget>();
+    if let Some(entry) = any.downcast_ref::<gtk4::Entry>() {
+        entry.set_has_frame(false);
+    }
+    any.set_hexpand(true);
+    cell.append(widget);
+    cell
+}
+
+/// A [`field_cell`] with its caption above the value, for a value that needs the card's whole
+/// width (the abstract's text box).
+fn field_cell_stacked(caption: &str, widget: &impl IsA<gtk4::Widget>) -> gtk4::Box {
+    let cell = gtk4::Box::new(Orientation::Vertical, 4);
     cell.add_css_class("fond-field-cell");
     let label = gtk4::Label::new(Some(caption));
-    label.add_css_class("caption");
     label.add_css_class("dim-label");
+    label.add_css_class("fond-field-caption");
     label.set_xalign(0.0);
     label.set_halign(gtk4::Align::Start);
     cell.append(&label);

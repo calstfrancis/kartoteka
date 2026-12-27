@@ -109,6 +109,11 @@ pub fn author_names(entry: &HEntry) -> String {
     creator::display_names(entry)
 }
 
+/// Primary creators in short list form ("Rivera and Okafor", "Petrov et al.").
+pub fn author_short(entry: &HEntry) -> String {
+    creator::short_names(entry)
+}
+
 /// Title as a plain string, if present.
 pub fn title_string(entry: &HEntry) -> Option<String> {
     entry.title().map(|t| t.value.to_string())
