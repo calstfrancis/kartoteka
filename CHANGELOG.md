@@ -4,6 +4,8 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+## [0.34.0] "Shared Drawer" — 2026-12-28 — Your library in the Fond folder
+
 ### Added
 - **Move into your Fond folder.** Once you have chosen a Fond name in Porog (menu, Your Fond), Backup… has a Fond folder… row that moves your library into `Documents/fond-<name>/Kartoteka`, backed up with your other Fond work to one private repository, `fond-<name>`, made at the first backup. The move backs up the old library one last time if it has a GitHub backup, checks there's room, copies it with its PDFs and EPUBs, checks every file byte for byte, and only then switches. The old library and its repository are not changed or deleted, and Use Old Library Again switches back without deleting anything either.
 - In the Fond folder, Save a version, Back up to GitHub and automatic backups commit only Kartoteka's own files, and a backup brings in another computer's changes only where nothing changed here. PDFs, EPUBs and the search index still stay out of GitHub. The title shows the library as "My Library (Fond folder)", and the status bar's last backup counts only Kartoteka's own changes.

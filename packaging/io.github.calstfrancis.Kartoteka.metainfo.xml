@@ -45,6 +45,14 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.34.0" date="2026-12-28">
+      <description>
+        <p>0.34.0 "Shared Drawer" — Your library can move into your Fond folder, backed up with your other
+        Fond work to one private repository. Kartoteka checks there is room, copies the library
+        with its PDFs and EPUBs, checks every file, and leaves the old library as it was; Use Old
+        Library Again switches back. Backups commit only Kartoteka's own files.</p>
+      </description>
+    </release>
     <release version="0.33.1" date="2026-12-27">
       <description>
         <p>0.33.1 "Sound Lock" — The shared GitHub sign-in and the WebDAV password talk to the
