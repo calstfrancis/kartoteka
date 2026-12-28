@@ -852,7 +852,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "fond-annot"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=2905a4f43e1f08b19b71ff898957f90ea16472bd#2905a4f43e1f08b19b71ff898957f90ea16472bd"
+source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
 dependencies = [
  "blake3",
  "serde",
@@ -863,7 +863,7 @@ dependencies = [
 [[package]]
 name = "fond-backup"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=2905a4f43e1f08b19b71ff898957f90ea16472bd#2905a4f43e1f08b19b71ff898957f90ea16472bd"
+source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
 dependencies = [
  "blake3",
  "git2 0.21.0",
@@ -893,7 +893,7 @@ dependencies = [
 [[package]]
 name = "fond-doc"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=2905a4f43e1f08b19b71ff898957f90ea16472bd#2905a4f43e1f08b19b71ff898957f90ea16472bd"
+source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
 dependencies = [
  "pdfium-render",
  "quick-xml 0.41.0",
@@ -904,7 +904,7 @@ dependencies = [
 [[package]]
 name = "fond-github"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=2905a4f43e1f08b19b71ff898957f90ea16472bd#2905a4f43e1f08b19b71ff898957f90ea16472bd"
+source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
 dependencies = [
  "keyring-core",
  "reqwest",
@@ -929,7 +929,7 @@ dependencies = [
 [[package]]
 name = "fond-status"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=2905a4f43e1f08b19b71ff898957f90ea16472bd#2905a4f43e1f08b19b71ff898957f90ea16472bd"
+source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
 dependencies = [
  "serde",
  "serde_json",
