@@ -168,3 +168,43 @@ fn last_commit_time_is_none_until_the_first_commit() {
         "commit time {at} should be about now ({before})"
     );
 }
+
+/// A library inside a shared Fond folder (`Documents/fond-<name>/Kartoteka`) must never be
+/// opened or started as a plain vault: discovering upward would find the Fond folder's
+/// repository, and staging "everything" there would commit other apps' files.
+#[test]
+fn a_library_inside_a_fond_folder_is_never_a_plain_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let fond = dir.path().join("fond-svoboda");
+    let library = fond.join("Kartoteka");
+    fs::create_dir_all(&library).unwrap();
+    git2::Repository::init(&fond).unwrap();
+    fs::write(fond.join("README.md"), "# Fond folder\n\nsvoboda\n").unwrap();
+    fs::write(library.join("entry.yml"), "key:\n  type: book\n").unwrap();
+
+    assert!(fond_vault::is_fond_folder(&fond));
+    assert_eq!(fond_vault::fond_folder_around(&library), Some(fond.clone()));
+    assert!(matches!(
+        Vault::open(&library),
+        Err(fond_vault::VaultError::InsideFondFolder(_))
+    ));
+    assert!(matches!(
+        Vault::open(&fond),
+        Err(fond_vault::VaultError::InsideFondFolder(_))
+    ));
+    assert!(matches!(
+        Vault::init(&library),
+        Err(fond_vault::VaultError::InsideFondFolder(_))
+    ));
+    assert!(
+        !library.join(".git").exists(),
+        "no repository started inside"
+    );
+
+    // An ordinary repository whose README happens to differ is still a plain vault.
+    let plain = dir.path().join("plain");
+    fs::create_dir_all(plain.join("sub")).unwrap();
+    git2::Repository::init(&plain).unwrap();
+    fs::write(plain.join("README.md"), "# My notes\n").unwrap();
+    assert!(Vault::open(plain.join("sub")).is_ok());
+}

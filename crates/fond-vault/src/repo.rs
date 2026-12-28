@@ -52,15 +52,28 @@ pub struct Vault {
 }
 
 impl Vault {
-    /// Initialise a new repository at `path` (creating it if needed).
+    /// Initialise a new repository at `path` (creating it if needed). Refused inside a Fond
+    /// folder, where a repository of its own would stop the Fond folder's backup.
     pub fn init(path: impl AsRef<Path>) -> Result<Vault> {
-        let repo = Repository::init(path.as_ref())?;
+        let path = path.as_ref();
+        if fond_folder_around(path).is_some() {
+            return Err(VaultError::InsideFondFolder(path.to_path_buf()));
+        }
+        let repo = Repository::init(path)?;
         Self::from_repo(repo)
     }
 
-    /// Open an existing repository, discovering it from `path` upward.
+    /// Open an existing repository, discovering it from `path` upward. A Fond folder, at or
+    /// above `path`, is refused, not opened: its repository holds every Fond app's files, so
+    /// staging "everything" there would sweep in other apps' work.
     pub fn open(path: impl AsRef<Path>) -> Result<Vault> {
-        let repo = Repository::discover(path.as_ref())?;
+        let path = path.as_ref();
+        let repo = Repository::discover(path)?;
+        if let Some(workdir) = repo.workdir() {
+            if is_fond_folder(workdir) {
+                return Err(VaultError::InsideFondFolder(path.to_path_buf()));
+            }
+        }
         Self::from_repo(repo)
     }
 
@@ -252,4 +265,25 @@ impl Vault {
         }
         Ok(out)
     }
+}
+
+/// The first line of a Fond folder's README, which fond-backup writes when it starts one.
+const FOND_README_MARK: &str = "# Fond folder";
+
+/// Whether `dir` is the root of a Fond folder (`Documents/fond-<name>`): a repository whose
+/// README starts with fond-backup's mark.
+pub fn is_fond_folder(dir: &Path) -> bool {
+    dir.join(".git").exists()
+        && std::fs::read_to_string(dir.join("README.md"))
+            .map(|text| text.starts_with(FOND_README_MARK))
+            .unwrap_or(false)
+}
+
+/// The Fond folder that holds `path`, or is `path`, if any — looking from `path` (or its
+/// nearest existing ancestor) upward.
+pub fn fond_folder_around(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .filter(|dir| dir.is_dir())
+        .find(|dir| is_fond_folder(dir))
+        .map(Path::to_path_buf)
 }

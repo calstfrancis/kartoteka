@@ -76,6 +76,11 @@ pub fn vault_error(e: &VaultError) -> String {
         VaultError::Io { path, source } => io_error("backing up your library", path, source),
         VaultError::Push(msg) => format!("Couldn't push to GitHub: {msg}"),
         VaultError::Watch(msg) => format!("Couldn't watch the library folder for changes ({msg})."),
+        VaultError::InsideFondFolder(_) => {
+            "This library is in your Fond folder, which backs itself up. Use Backup… to back \
+             it up."
+                .to_string()
+        }
     }
 }
 

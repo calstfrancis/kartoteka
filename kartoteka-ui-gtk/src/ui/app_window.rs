@@ -24,6 +24,7 @@ use crate::{github, secret_store, webdav};
 
 mod add_box;
 mod add_file;
+mod fond_folder;
 mod more_fields;
 
 /// A compact, display-ready summary of one entry.
@@ -1378,11 +1379,8 @@ fn build_library_popover(
                 .cloned()
                 .collect();
             for path in recents {
-                let label = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("library");
-                let row = popover_button(label, false);
+                let label = crate::fond_home::library_label(&path);
+                let row = popover_button(&label, false);
                 row.set_tooltip_text(Some(&path.display().to_string()));
                 let popover = popover.clone();
                 let state = state.clone();
@@ -1746,6 +1744,14 @@ fn add_window_actions(
         let widgets = widgets.clone();
         let action = gio::SimpleAction::new("save-copy", None);
         action.connect_activate(move |_, _| show_save_copy_dialog(&state, &widgets));
+        window.add_action(&action);
+    }
+    {
+        let state = state.clone();
+        let widgets = widgets.clone();
+        let config = config.clone();
+        let action = gio::SimpleAction::new("fond-folder", None);
+        action.connect_activate(move |_, _| fond_folder::show(&state, &widgets, &config));
         window.add_action(&action);
     }
     {
@@ -3997,6 +4003,22 @@ fn move_library(
     root: PathBuf,
     new_parent: PathBuf,
 ) {
+    if crate::fond_home::fond_folder_of(&root).is_some() {
+        toast(
+            widgets,
+            "This library is in your Fond folder. To keep it somewhere else, use Backup…, \
+             Fond folder, Use Old Library Again.",
+        );
+        return;
+    }
+    if fond_vault::fond_folder_around(&new_parent).is_some() {
+        toast(
+            widgets,
+            "That's inside your Fond folder. To keep the library there, use Backup…, Fond \
+             folder.",
+        );
+        return;
+    }
     let Some(name) = root.file_name().map(|n| n.to_os_string()) else {
         return;
     };
@@ -4075,6 +4097,21 @@ fn wizard_step_box() -> gtk4::Box {
 /// existing items are left in place unchanged, as power-user shortcuts once backup is already
 /// set up (e.g. a one-off commit with a custom message).
 #[allow(deprecated)]
+/// The backup wizard's line once signed in.
+fn wizard_intro(username: &str, in_fond: bool) -> String {
+    if in_fond {
+        format!(
+            "Signed in as {username}. Your library is in your Fond folder, so it backs up \
+             with your other Fond work to one private repository:"
+        )
+    } else {
+        format!(
+            "Signed in as {username}. Choose a name for the GitHub repository that will hold \
+             your library:"
+        )
+    }
+}
+
 fn show_backup_wizard(
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<Widgets>,
@@ -4174,6 +4211,7 @@ fn show_backup_wizard(
         .text(&default_msg)
         .activates_default(true)
         .build();
+    let message_label = gtk4::Label::new(Some("Commit message"));
     let start_button = gtk4::Button::with_label("Back up now");
     start_button.add_css_class("suggested-action");
     start_button.set_halign(gtk4::Align::End);
@@ -4182,9 +4220,23 @@ fn show_backup_wizard(
     setup_page.append(&repo_name_entry);
     setup_page.append(&private_row);
     setup_page.append(&backup_scope_note());
-    setup_page.append(&gtk4::Label::new(Some("Commit message")));
+    setup_page.append(&message_label);
     setup_page.append(&message_entry);
     setup_page.append(&start_button);
+    // In the Fond folder the repository is the Fond folder's own (`fond-<name>`, private),
+    // and each backup's message names the files it holds: nothing to choose here.
+    let fond_repo = crate::fond_home::fond_folder_of(&root)
+        .and(crate::fond_home::profile())
+        .map(|p| p.repo_name());
+    if let Some(name) = &fond_repo {
+        repo_name_entry.set_text(name);
+        repo_name_entry.set_sensitive(false);
+        private_switch.set_active(true);
+        private_switch.set_sensitive(false);
+        message_label.set_visible(false);
+        message_entry.set_visible(false);
+    }
+    let in_fond = fond_repo.is_some();
     stack.add_named(&setup_page, Some("setup"));
 
     // ---- Step 3: progress ----
@@ -4252,6 +4304,12 @@ fn show_backup_wizard(
             let (sender, receiver) = worker::channel::<Result<(), String>>();
             std::thread::spawn(move || {
                 let result = (|| -> Result<(), String> {
+                    if let Some(folder) = crate::fond_home::fond_folder_of(&root_thread) {
+                        let Some(token) = secret_store::load_github_token() else {
+                            return Err("not signed in to GitHub".to_string());
+                        };
+                        return crate::fond_home::back_up(&folder, Some(&token)).map(|_| ());
+                    }
                     let vault = fond_vault::Vault::open(&root_thread)
                         .or_else(|_| fond_vault::Vault::init(&root_thread))
                         .map_err(|e| e.to_string())?;
@@ -4396,10 +4454,7 @@ fn show_backup_wizard(
                                             &format!("Signed in, but couldn't store token: {e}"),
                                         );
                                     }
-                                    setup_intro.set_text(&format!(
-                                        "Signed in as {username}. Choose a name for the GitHub \
-                                         repository that will hold your library:"
-                                    ));
+                                    setup_intro.set_text(&wizard_intro(&username, in_fond));
                                     stack.set_visible_child_name("setup");
                                 }
                                 Err(e) if e.contains("cancelled") => {}
@@ -4433,12 +4488,9 @@ fn show_backup_wizard(
             let stack = stack.clone();
             let setup_intro = setup_intro.clone();
             let dialog = dialog.clone();
-            move |outcome| match outcome {
+            move |outcome: Option<Result<String, String>>| match outcome {
                 Some(Ok(username)) => {
-                    setup_intro.set_text(&format!(
-                        "Signed in as {username}. Choose a name for the GitHub repository \
-                         that will hold your library:"
-                    ));
+                    setup_intro.set_text(&wizard_intro(&username, in_fond));
                     stack.set_visible_child_name("setup");
                 }
                 Some(Err(e)) => {
@@ -4524,6 +4576,16 @@ fn show_backup_hub(widgets: &Rc<Widgets>) {
         "Back up on a schedule while Kartoteka is open.",
         "win.auto-backup-settings",
     ));
+    // Once a Fond name exists (chosen in Porog), the library can live in the shared Fond
+    // folder and back up with the other Fond apps to one repository.
+    if crate::fond_home::profile().is_some() {
+        content.append(&option(
+            "Fond folder…",
+            "Keep the library in your Fond folder, backed up with your other Fond work to one \
+             private repository.",
+            "win.fond-folder",
+        ));
+    }
     content.append(&popover_separator());
     let advanced = gtk4::Label::new(Some("For people who use git"));
     advanced.set_xalign(0.0);
@@ -4640,6 +4702,32 @@ fn show_backup_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
         let push_switch = push_switch.clone();
         commit.connect_clicked(move |_| {
             let message = entry.text().to_string();
+            if let Some(folder) = crate::fond_home::fond_folder_of(&root) {
+                // The Fond folder names the files in each commit's message itself.
+                match crate::fond_home::commit(&folder) {
+                    Ok(done) if done.committed => {
+                        if done.too_large.is_empty() {
+                            toast(&widgets, "Saved a version in your Fond folder");
+                        } else {
+                            toast(
+                                &widgets,
+                                &format!(
+                                    "Saved a version in your Fond folder, leaving out files \
+                                     too large for GitHub: {}",
+                                    done.too_large.join(", ")
+                                ),
+                            );
+                        }
+                        if push_switch.is_active() {
+                            push_to_github(&widgets, root.clone());
+                        }
+                    }
+                    Ok(_) => toast(&widgets, "Nothing has changed since the last version"),
+                    Err(e) => toast(&widgets, &format!("Couldn't save a version: {e}")),
+                }
+                dialog.close();
+                return;
+            }
             let vault = fond_vault::Vault::open(&root).or_else(|_| fond_vault::Vault::init(&root));
             let result = vault.and_then(|v| {
                 let identity = fond_vault::Identity::from_git_config()?;
@@ -4815,6 +4903,9 @@ fn push_to_github(widgets: &Rc<Widgets>, root: PathBuf) {
                     "Sign in to GitHub first (main menu → Backup → Sign in to GitHub)".to_string(),
                 );
             };
+            if let Some(folder) = crate::fond_home::fond_folder_of(&root) {
+                return crate::fond_home::back_up(&folder, Some(&token)).map(|_| ());
+            }
             let vault = fond_vault::Vault::open(&root).map_err(|e| e.to_string())?;
             if vault.remote_url("origin").is_none() {
                 let clone_url =
@@ -5111,6 +5202,17 @@ fn run_auto_backup(
             _ => None,
         };
         let result = (|| -> Result<(), String> {
+            if let Some(folder) = crate::fond_home::fond_folder_of(&root) {
+                // The Fond folder: commit the library's own files, then bring in and send
+                // the whole folder's changes, even when nothing changed here (another
+                // computer, or another Fond app, may have something to send).
+                crate::fond_home::back_up(&folder, github_token.as_deref())?;
+                if let Some((url, user, pass)) = webdav_creds {
+                    webdav::upload_library(&url, &user, &pass, &root)
+                        .map_err(|e| format!("backed up, but WebDAV backup failed: {e}"))?;
+                }
+                return Ok(());
+            }
             let vault = fond_vault::Vault::open(&root)
                 .or_else(|_| fond_vault::Vault::init(&root))
                 .map_err(|e| e.to_string())?;
@@ -5483,11 +5585,9 @@ fn open_library(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>, path: Path
         s.saved_searches = saved_searches;
     }
     let _ = count; // shown in the status bar by `refresh_list` → `update_status_bar`
-    widgets.subtitle.set_subtitle(
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("library"),
-    );
+    widgets
+        .subtitle
+        .set_subtitle(&crate::fond_home::library_label(&path));
     widgets
         .status_label
         .set_tooltip_text(Some(&path.display().to_string()));
@@ -8470,9 +8570,12 @@ fn refresh_last_backup(state: &Rc<RefCell<AppState>>, widgets: &Rc<Widgets>) {
         Some(library) => library.root().to_path_buf(),
         None => return,
     };
-    let last = fond_vault::Vault::open(&root)
-        .ok()
-        .and_then(|vault| vault.last_commit_time());
+    let last = match crate::fond_home::fond_folder_of(&root) {
+        Some(folder) => crate::fond_home::last_change(&folder),
+        None => fond_vault::Vault::open(&root)
+            .ok()
+            .and_then(|vault| vault.last_commit_time()),
+    };
     state.borrow_mut().last_backup = last;
     update_status_bar(state, widgets);
 }

@@ -16,6 +16,12 @@ pub enum VaultError {
     #[error("push failed: {0}")]
     Push(String),
 
+    /// The folder is inside a shared Fond folder (`Documents/fond-<name>`), whose repository
+    /// belongs to every Fond app: committing or starting a repository there is the Fond
+    /// folder's job, through fond-backup, never a plain vault's.
+    #[error("{0} is inside a Fond folder, which backs itself up")]
+    InsideFondFolder(PathBuf),
+
     #[error("filesystem watch error: {0}")]
     Watch(String),
 }

@@ -18,7 +18,7 @@ fond-index = { path = "../crates/fond-index" }
 fond-doc = { workspace = true }
 fond-vault = { path = "../crates/fond-vault" }
 # The Porog launcher's status file, from fond-core.
-fond-status = { git = "https://github.com/calstfrancis/fond-core", rev = "774b6d731569ff6c3a3c5f4feb7c2113dcd49a4b" }
+fond-status = { git = "https://github.com/calstfrancis/fond-core", rev = "2905a4f43e1f08b19b71ff898957f90ea16472bd" }
 gtk4 = { version = "0.11", features = ["v4_10"] }
 libadwaita = { version = "0.9", features = ["v1_5"] }
 glib = "0.22"
@@ -38,5 +38,8 @@ reqwest = { workspace = true }
 keyring-core = { workspace = true }
 zbus-secret-service-keyring-store = { workspace = true }
 fond-github = { workspace = true }
+fond-backup = { workspace = true }
 thiserror = { workspace = true }
 walkdir = { workspace = true }
+# statvfs, to check there is room before copying a library into the Fond folder.
+libc = "0.2"

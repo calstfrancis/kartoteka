@@ -7,7 +7,7 @@ pub mod repo;
 pub mod watch;
 
 pub use error::{Result, VaultError};
-pub use repo::{Identity, Vault, VaultStatus};
+pub use repo::{fond_folder_around, is_fond_folder, Identity, Vault, VaultStatus};
 
 // Re-export git2 so the rare downstream that needs raw git types can reach them without
 // declaring its own version-pinned dependency.

@@ -2,6 +2,7 @@
 //! `fond-*` crates; all library logic lives there (`docs/ARCHITECTURE.md` §4).
 
 mod config;
+mod fond_home;
 mod github;
 mod search_helper;
 mod secret_store;
