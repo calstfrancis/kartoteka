@@ -45,6 +45,13 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.33.1" date="2026-12-27">
+      <description>
+        <p>0.33.1 "Sound Lock" — The shared GitHub sign-in and the WebDAV password talk to the
+        system keyring through zbus 6.9, so a malformed D-Bus message can no longer cut Kartoteka
+        off from them (RUSTSEC-2026-0724). Saved sign-ins and passwords carry over.</p>
+      </description>
+    </release>
     <release version="0.33.0" date="2026-12-27">
       <description>
         <p>0.33.0 "Clear Index" — The entry pane puts each field's name beside its value, so values
