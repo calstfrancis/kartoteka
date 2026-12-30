@@ -747,7 +747,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -852,7 +852,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "fond-annot"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
+source = "git+https://github.com/calstfrancis/fond-core?rev=66cf935794c33999306fa4bb8907176a0356edc2#66cf935794c33999306fa4bb8907176a0356edc2"
 dependencies = [
  "blake3",
  "serde",
@@ -863,7 +863,7 @@ dependencies = [
 [[package]]
 name = "fond-backup"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
+source = "git+https://github.com/calstfrancis/fond-core?rev=66cf935794c33999306fa4bb8907176a0356edc2#66cf935794c33999306fa4bb8907176a0356edc2"
 dependencies = [
  "blake3",
  "git2 0.21.0",
@@ -893,7 +893,7 @@ dependencies = [
 [[package]]
 name = "fond-doc"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
+source = "git+https://github.com/calstfrancis/fond-core?rev=66cf935794c33999306fa4bb8907176a0356edc2#66cf935794c33999306fa4bb8907176a0356edc2"
 dependencies = [
  "pdfium-render",
  "quick-xml 0.41.0",
@@ -904,7 +904,7 @@ dependencies = [
 [[package]]
 name = "fond-github"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
+source = "git+https://github.com/calstfrancis/fond-core?rev=66cf935794c33999306fa4bb8907176a0356edc2#66cf935794c33999306fa4bb8907176a0356edc2"
 dependencies = [
  "keyring-core",
  "reqwest",
@@ -929,7 +929,7 @@ dependencies = [
 [[package]]
 name = "fond-status"
 version = "0.1.0"
-source = "git+https://github.com/calstfrancis/fond-core?rev=e96a43cb041f7d00e090ff815e7794df638f838a#e96a43cb041f7d00e090ff815e7794df638f838a"
+source = "git+https://github.com/calstfrancis/fond-core?rev=66cf935794c33999306fa4bb8907176a0356edc2#66cf935794c33999306fa4bb8907176a0356edc2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1157,7 +1157,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2577,7 +2577,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2854,7 +2854,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3411,7 +3411,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

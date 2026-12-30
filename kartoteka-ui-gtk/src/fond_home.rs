@@ -179,6 +179,11 @@ pub fn explain(e: &BackupError) -> String {
             "{} already holds a library, from an earlier move; nothing was copied over it",
             p.display()
         ),
+        BackupError::ChangedInBoth(files) => format!(
+            "these files changed both in the old library and in the Fond folder's copy since \
+             the move: {}. Nothing was copied; make each the same in both places, then try again",
+            files.join(", ")
+        ),
         other => other.to_string(),
     }
 }
@@ -188,6 +193,9 @@ pub struct MovedIn {
     /// The library's new home.
     pub dir: PathBuf,
     pub files: usize,
+    /// The library was already in the Fond folder (an earlier move, or another computer),
+    /// and that copy was picked up.
+    pub picked_up: Option<fond_backup::PickedUp>,
     /// The old library's last backup to its own repository didn't run (the reason).
     pub old_backup_skipped: Option<String>,
     /// The first backup of the Fond folder didn't run (the reason).
@@ -210,7 +218,8 @@ pub fn move_in(old: &Path, token: Option<&str>) -> Result<MovedIn, String> {
     check_room(old, &fond_dir)?;
 
     let author = author()?;
-    let moved = fond_backup::move_app_in(&fond_dir, APP, old, &author).map_err(|e| explain(&e))?;
+    let moved = fond_backup::move_app_in_with(&fond_dir, APP, old, &author, &move_options())
+        .map_err(|e| explain(&e))?;
 
     let fond_backup_skipped = match token {
         None => Some("you're not signed in to GitHub".to_string()),
@@ -222,9 +231,19 @@ pub fn move_in(old: &Path, token: Option<&str>) -> Result<MovedIn, String> {
     Ok(MovedIn {
         dir: moved.dir,
         files: moved.files,
+        picked_up: moved.picked_up,
         old_backup_skipped,
         fond_backup_skipped,
     })
+}
+
+/// The search index, text cache and covers in `.kartoteka/` are rebuilt by Kartoteka, so when
+/// a move picks up an earlier copy they follow the old library they were built from.
+fn move_options() -> fond_backup::MoveOptions {
+    fond_backup::MoveOptions {
+        derived: vec![PathBuf::from(".kartoteka")],
+        ..Default::default()
+    }
 }
 
 /// The old library's last backup to its own GitHub repository, before it's left behind.
@@ -372,6 +391,61 @@ mod tests {
         assert!(tree.get_path(Path::new("Kartoteka/attachments")).is_err());
         assert!(tree.get_path(Path::new("Kartoteka/.kartoteka")).is_err());
         assert!(last_change(&folder).is_some());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// Moving in again after "Use Old Library": entries edited in the old library come in, a
+    /// new PDF comes in, an entry edited in the Fond copy stays, and the index follows the
+    /// old library.
+    #[test]
+    fn moving_in_again_picks_up_the_fond_copy() {
+        let tmp = std::env::temp_dir().join(format!("kartoteka-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let fond = tmp.join("fond");
+        let old = tmp.join("Documents/Kartoteka");
+        let me = Author {
+            name: "Test".into(),
+            email: "test@example.com".into(),
+        };
+        let put = |root: &Path, rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for (rel, text) in [
+            (".gitignore", "attachments/\n.kartoteka/\n"),
+            ("entries/a.yml", "title: A\n"),
+            ("entries/b.yml", "title: B\n"),
+            ("attachments/a.pdf", "%PDF a"),
+            (".kartoteka/index/meta.json", "{\"v\":1}"),
+        ] {
+            put(&old, rel, text);
+        }
+        fond_backup::Profile::new("svoboda", tmp.join("Documents/fond-svoboda"))
+            .unwrap()
+            .save(&fond)
+            .unwrap();
+        let first = fond_backup::move_app_in_with(&fond, APP, &old, &me, &move_options()).unwrap();
+        fond_backup::move_app_back(&fond, APP).unwrap();
+
+        put(&old, "entries/a.yml", "title: A, edited\n");
+        put(&old, "attachments/c.pdf", "%PDF c");
+        put(&old, ".kartoteka/index/meta.json", "{\"v\":2}");
+        put(&first.dir, "entries/b.yml", "title: B, edited in Fond\n");
+
+        let again = fond_backup::move_app_in_with(&fond, APP, &old, &me, &move_options()).unwrap();
+        let p = again.picked_up.unwrap();
+        assert_eq!(
+            p.updated,
+            vec![".kartoteka/index/meta.json", "entries/a.yml"]
+        );
+        assert_eq!(p.added, vec!["attachments/c.pdf"]);
+        assert_eq!(p.kept_newer, vec!["entries/b.yml"]);
+        let read = |rel: &str| std::fs::read_to_string(first.dir.join(rel)).unwrap();
+        assert_eq!(read("entries/a.yml"), "title: A, edited\n");
+        assert_eq!(read("entries/b.yml"), "title: B, edited in Fond\n");
+        assert_eq!(read("attachments/c.pdf"), "%PDF c");
+        assert_eq!(read(".kartoteka/index/meta.json"), "{\"v\":2}");
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

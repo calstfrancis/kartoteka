@@ -250,11 +250,30 @@ fn ask_move_in(
 }
 
 fn moved_text(moved: &fond_home::MovedIn) -> String {
-    let mut text = format!(
-        "Moved the library into {} ({} files)",
-        shown(&moved.dir),
-        moved.files
-    );
+    let mut text = match &moved.picked_up {
+        None => format!(
+            "Moved the library into {} ({} files)",
+            shown(&moved.dir),
+            moved.files
+        ),
+        Some(p) => {
+            let kept = p.kept.len() + p.kept_newer.len();
+            let mut t = format!(
+                "Picked up the library already in {}, with {} {} changed in the old library since",
+                shown(&moved.dir),
+                moved.files,
+                if moved.files == 1 { "file" } else { "files" }
+            );
+            if kept > 0 {
+                t.push_str(&format!(
+                    ". {kept} {} that only the Fond copy had or changed {} kept",
+                    if kept == 1 { "file" } else { "files" },
+                    if kept == 1 { "was" } else { "were" }
+                ));
+            }
+            t
+        }
+    };
     if let Some(why) = &moved.old_backup_skipped {
         text.push_str(&format!(
             ". The old library's last backup didn't run: {why}"
