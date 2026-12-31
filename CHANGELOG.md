@@ -4,6 +4,12 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+## [0.34.1] "Drawer Reopened" — 2026-12-31 — Moving into the Fond folder again
+
+### Fixed
+- **Moving into the Fond folder again.** After switching back to the old library, moving in again stopped because the Fond folder already had a copy. It now picks that copy up: files changed in the old library since come in, files changed only in the Fond copy stay as they are, and if a file changed in both places nothing is copied and the file is named. A file in the Fond copy is replaced only when its version is already in the Fond folder's backup, and the old library is never changed. The same goes for a computer whose Fond folder already has the library from another computer.
+- When it picks up a copy, the search index and caches follow the old library they were built from.
+
 ## [0.34.0] "Shared Drawer" — 2026-12-28 — Your library in the Fond folder
 
 ### Added

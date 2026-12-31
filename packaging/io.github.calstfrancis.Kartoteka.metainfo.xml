@@ -45,6 +45,11 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.34.1" date="2026-12-31">
+      <description>
+        <p>0.34.1 "Drawer Reopened": moving into the Fond folder again, after switching back, picks up the copy already there instead of stopping: changes from the old library come in, changes made only in the Fond copy stay, and a file changed in both places stops the move.</p>
+      </description>
+    </release>
     <release version="0.34.0" date="2026-12-28">
       <description>
         <p>0.34.0 "Shared Drawer" — Your library can move into your Fond folder, backed up with your other
