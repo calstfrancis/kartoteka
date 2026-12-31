@@ -18,7 +18,7 @@ fond-index = { path = "../crates/fond-index" }
 fond-doc = { workspace = true }
 fond-vault = { path = "../crates/fond-vault" }
 # The Porog launcher's status file, from fond-core.
-fond-status = { git = "https://github.com/calstfrancis/fond-core", rev = "66cf935794c33999306fa4bb8907176a0356edc2" }
+fond-status = { git = "https://github.com/calstfrancis/fond-core", rev = "5272d8219fcd7d9f269757a09e8597e2b301fe86" }
 gtk4 = { version = "0.11", features = ["v4_10"] }
 libadwaita = { version = "0.9", features = ["v1_5"] }
 glib = "0.22"
