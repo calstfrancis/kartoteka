@@ -45,6 +45,11 @@
 
   <!-- Release entries are added at actual release time, never for dev builds. -->
   <releases>
+    <release version="0.34.2" date="2026-12-31">
+      <description>
+        <p>0.34.2 "Locked Drawer": the shared GitHub sign-in reaches the system keyring through zbus 6.12, so one D-Bus message can no longer cut Kartoteka off from its saved sign-in or make it use up memory (RUSTSEC-2026-0740). Saved sign-ins carry over.</p>
+      </description>
+    </release>
     <release version="0.34.1" date="2026-12-31">
       <description>
         <p>0.34.1 "Drawer Reopened": moving into the Fond folder again, after switching back, picks up the copy already there instead of stopping: changes from the old library come in, changes made only in the Fond copy stay, and a file changed in both places stops the move.</p>

@@ -4,6 +4,11 @@ All notable changes to Kartoteka are recorded here. Kartoteka is part of the Fon
 
 ## [Unreleased]
 
+## [0.34.2] "Locked Drawer" — 2026-12-31 — A safer link to the keyring
+
+### Security
+- **A safer link to the keyring.** The GitHub sign-in that every Fond app shares now reaches your system keyring through zbus 6.12, so a single message on the session bus can no longer cut Kartoteka off from your saved sign-in or make it use up memory (RUSTSEC-2026-0740). Your sign-in carries over as it is.
+
 ## [0.34.1] "Drawer Reopened" — 2026-12-31 — Moving into the Fond folder again
 
 ### Fixed
